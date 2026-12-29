@@ -850,7 +850,7 @@ dependencies = [
 
 [[package]]
 name = "brickslap"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "brickslap-core",
  "embed-resource",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "brickslap-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core", "crates/app"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.100"
 
@@ -26,7 +26,10 @@ gpui_renderer_d3d11 = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 
+# Casi todo el ejecutable es la librería de interfaz, y la dibuja la GPU: conviene que ocupe poco.
 [profile.release]
-lto = "thin"
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
+panic = "abort"
 strip = true
