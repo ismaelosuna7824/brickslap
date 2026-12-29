@@ -1,0 +1,9 @@
+id = "everything"
+pieza = "busqueda"
+nombre = "Everything"
+descripcion = "Finds files by name instantly. Free."
+sitio = "https://www.voidtools.com"
+winget = "voidtools.Everything"
+programa = ['%ProgramFiles%\Everything\Everything.exe']
+abrir_inicio = ["-startup"]
+residente = true

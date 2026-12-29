@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="t" x1="0" y1="0" x2=".35" y2="1"><stop offset="0" stop-color="#1c2638"/><stop offset="1" stop-color="#0a0f1a"/></linearGradient>
+    <linearGradient id="b" gradientUnits="userSpaceOnUse" x1="150" y1="110" x2="430" y2="400"><stop offset="0" stop-color="#60a5fa"/><stop offset="1" stop-color="#2563eb"/></linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#t)"/>
+  <g fill="#f1f5f9"><rect x="58" y="194" width="82" height="24" rx="12"/><rect x="82" y="256" width="66" height="24" rx="12"/><rect x="58" y="318" width="108" height="24" rx="12"/></g>
+  <g transform="rotate(12 314 262)">
+    <g fill="url(#b)"><rect x="208" y="122" width="84" height="80" rx="18"/><rect x="340" y="122" width="84" height="80" rx="18"/><rect x="170" y="164" width="292" height="212" rx="44"/></g>
+    <g stroke="#fff" stroke-width="19" stroke-linecap="round"><path d="M234 226l55 22M398 226l-55 22M277 326h78"/></g>
+    <circle cx="267" cy="272" r="17" fill="#fff"/><circle cx="365" cy="272" r="17" fill="#fff"/>
+  </g>
+</svg>

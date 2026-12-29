@@ -1,0 +1,13 @@
+id = "escritorio"
+nombre = "Desktop and taskbar"
+original = "explorer.exe"
+descripcion = "Replace the whole desktop, taskbar and Start menu."
+nota = "Takes effect the next time you sign in: explorer.exe no longer opens. If the app you chose is missing, Windows goes back to explorer.exe by itself."
+confirmar = "Only use an app made to replace the whole desktop. With anything else you'll sign in to an empty screen. If that happens, press Ctrl + Shift + Esc, choose “Run new task”, open Brickslap and go back to Windows from this page."
+mide = ["explorer.exe", "StartMenuExperienceHost.exe", "ShellExperienceHost.exe"]
+
+[[funcion]]
+id = "escritorio"
+nombre = "Use as desktop"
+detalle = "Opens when you sign in, instead of explorer.exe."
+accion = "escritorio"

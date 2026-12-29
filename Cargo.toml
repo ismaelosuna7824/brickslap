@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+
+[workspace.dependencies]
+brickslap-core = { path = "crates/core" }
+gpui-kit = "1.2.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+windows = "0.62"
+windows-sys = "0.61"
+
+[profile.dev.package]
+gpui = { opt-level = 3 }
+gpui-base = { opt-level = 3 }
+gpui-component = { opt-level = 3 }
+gpui_platform = { opt-level = 3 }
+gpui_platform_windows = { opt-level = 3 }
+gpui_renderer_d3d11 = { opt-level = 3 }
+taffy = { opt-level = 3 }
+ttf-parser = { opt-level = 3 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

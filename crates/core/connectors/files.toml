@@ -1,0 +1,13 @@
+id = "files"
+pieza = "explorador"
+nombre = "Files"
+descripcion = "Tabs, dual pane and tags. Free and open source."
+sitio = "https://files.community"
+winget = "FilesCommunity.Files"
+programa = [
+    '%LOCALAPPDATA%\Microsoft\WindowsApps\files-stable.exe',
+    '%LOCALAPPDATA%\Microsoft\WindowsApps\files-preview.exe',
+]
+abrir_carpeta = ["{ruta}"]
+aumid = "Files_1y0xx7n9077q4!App"
+procesos = ["Files.exe", "Files.App.Server.exe"]

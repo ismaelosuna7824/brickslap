@@ -1,0 +1,12 @@
+id = "telemetria"
+nombre = "Telemetry"
+original = "Windows telemetry"
+descripcion = "Usage data Windows sends to Microsoft."
+nota = "On Windows Home and Pro the policy still allows the required minimum, but the service that sends it stays off."
+servicios = ["DiagTrack"]
+prescindible = true
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\DataCollection'
+nombre = "AllowTelemetry"
+valor = 0

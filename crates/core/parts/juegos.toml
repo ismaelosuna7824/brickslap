@@ -1,0 +1,11 @@
+id = "juegos"
+nombre = "Game recording"
+original = "Game DVR"
+descripcion = "Records gameplay and captures in the background."
+nota = "Xbox Game Bar stops recording. Your games and other recorders aren't affected."
+prescindible = true
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\GameDVR'
+nombre = "AllowGameDVR"
+valor = 0

@@ -1,0 +1,36 @@
+id = "explorador"
+nombre = "File manager"
+original = "File Explorer"
+descripcion = "Choose which program opens your folders."
+nota = "To stop explorer.exe from opening at all, change “Desktop and taskbar” too. Before you uninstall the replacement, go back to Windows from here."
+ventanas = ["CabinetWClass"]
+
+[[funcion]]
+id = "icono"
+nombre = "Taskbar icon"
+detalle = "The pinned icon becomes the replacement's."
+accion = "icono"
+
+[[funcion]]
+id = "carpetas"
+nombre = "Folders"
+detalle = "When you double-click a folder or another app opens one."
+accion = "carpetas"
+
+[[funcion]]
+id = "win-e"
+nombre = "Win + E"
+detalle = "The keyboard shortcut that opens the file manager."
+accion = "win-e"
+
+# Windows 11 abre su explorador con Win+E sin mirar el registro. Esto apaga esa novedad
+# (función 63202390, con el id cifrado como lo guarda Windows) y vuelve a respetarlo.
+[[funcion.ajuste]]
+clave = 'SYSTEM\CurrentControlSet\Control\FeatureManagement\Overrides\8\2896656014'
+nombre = "EnabledState"
+valor = 1
+
+[[funcion.ajuste]]
+clave = 'SYSTEM\CurrentControlSet\Control\FeatureManagement\Overrides\8\2896656014'
+nombre = "EnabledStateOptions"
+valor = 0

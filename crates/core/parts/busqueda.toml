@@ -1,0 +1,6 @@
+id = "busqueda"
+nombre = "Search"
+original = "Windows Search indexer"
+descripcion = "Use another search tool and turn off the indexer."
+nota = "Windows search still works, but slower. That includes Start and Outlook."
+servicios = ["WSearch"]

@@ -1,0 +1,12 @@
+id = "ia"
+nombre = "Windows AI"
+original = "Windows AI components"
+descripcion = "Recall and the models Windows keeps ready."
+nota = "AI features in Paint, Photos and other Windows apps may stop working."
+servicios = ["WSAIFabricSvc"]
+prescindible = true
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\WindowsAI'
+nombre = "DisableAIDataAnalysis"
+valor = 1

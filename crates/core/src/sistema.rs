@@ -1,0 +1,752 @@
+//! Lo que es del equipo y no del usuario: servicios y políticas de Windows. Verlos no pide nada;
+//! cambiarlos pide administrador.
+//!
+//! La app nunca corre elevada. Para cambiar algo abre una copia suya con permiso
+//! (`--admin orden…`) que hace solo eso y termina.
+
+use crate::conector::entre_comillas;
+use crate::registro::{Registro, Valor, ancho};
+use crate::{Programa, procesos};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_CANCELLED, ERROR_DEPENDENT_SERVICES_RUNNING, ERROR_MORE_DATA,
+    ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE, ERROR_SERVICE_REQUEST_TIMEOUT,
+};
+use windows_sys::Win32::System::Registry::REG_DWORD;
+use windows_sys::Win32::System::Services::*;
+use windows_sys::Win32::System::SystemServices::SERVICE_USERSERVICE_INSTANCE;
+use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+use windows_sys::Win32::UI::Shell::{
+    SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW, SW_HIDE};
+
+pub const ARGUMENTO: &str = "--admin";
+/// Antes de las órdenes: si una falla, se deshace solo esa.
+const SEGUIR: &str = "seguir";
+/// Las políticas y las novedades que Windows activa de a poco. La copia con permiso no escribe en
+/// ningún otro lado.
+const PERMITIDAS: &[&str] =
+    &[r"SOFTWARE\Policies\", r"SYSTEM\CurrentControlSet\Control\FeatureManagement\Overrides\8\"];
+
+/// Los que conviene avisar antes de apagar, con el motivo. No bloquea: Windows decide si lo deja.
+const AVISOS: &[(&str, &[&str])] = &[
+    (
+        "Windows needs it to start and sign in",
+        &[
+            "appinfo",
+            "appreadiness",
+            "appxsvc",
+            "bdesvc",
+            "brokerinfrastructure",
+            "camsvc",
+            "clipsvc",
+            "coremessagingregistrar",
+            "cryptsvc",
+            "dcomlaunch",
+            "deviceinstall",
+            "eventlog",
+            "eventsystem",
+            "gpsvc",
+            "keyiso",
+            "lsm",
+            "msiserver",
+            "ngcctnrsvc",
+            "ngcsvc",
+            "plugplay",
+            "power",
+            "profsvc",
+            "rpceptmapper",
+            "rpcss",
+            "samss",
+            "schedule",
+            "sens",
+            "sppsvc",
+            "staterepository",
+            "systemeventsbroker",
+            "textinputmanagementservice",
+            "timebrokersvc",
+            "tokenbroker",
+            "trustedinstaller",
+            "usermanager",
+            "vaultsvc",
+            "winmgmt",
+        ],
+    ),
+    (
+        "Without it there is no network or sound",
+        &[
+            "audioendpointbuilder",
+            "audiosrv",
+            "dhcp",
+            "dnscache",
+            "netprofm",
+            "nlasvc",
+            "nsi",
+            "wcmsvc",
+        ],
+    ),
+    (
+        "Protects or updates your PC",
+        &[
+            "bfe",
+            "mdcoresvc",
+            "mpssvc",
+            "securityhealthservice",
+            "sense",
+            "sgrmbroker",
+            "usosvc",
+            "waasmedicsvc",
+            "wdnissvc",
+            "webthreatdefsvc",
+            "windefend",
+            "wscsvc",
+            "wuauserv",
+        ],
+    ),
+];
+
+/// Por qué conviene avisar antes de apagar este servicio, si aplica.
+pub fn motivo(nombre: &str) -> Option<&'static str> {
+    let nombre = nombre.to_lowercase();
+    AVISOS.iter().find(|(_, nombres)| nombres.contains(&nombre.as_str())).map(|(m, _)| *m)
+}
+
+#[derive(Clone, Debug)]
+pub struct Servicio {
+    pub nombre: String,
+    pub visible: String,
+    /// 0 si está detenido.
+    pub pid: u32,
+}
+
+/// Lo que no cambia seguido y cuesta más preguntar.
+pub struct Detalle {
+    pub inicio: Inicio,
+    pub descripcion: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inicio {
+    Automatico,
+    Manual,
+    Deshabilitado,
+}
+
+/// Cómo estaba un servicio antes de tocarlo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Antes {
+    pub nombre: String,
+    pub inicio: u32,
+    pub corriendo: bool,
+}
+
+impl Antes {
+    pub fn apagado(&self) -> bool {
+        self.inicio == SERVICE_DISABLED && !self.corriendo
+    }
+}
+
+/// Un número de la configuración del equipo y el valor que queremos.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ajuste {
+    pub clave: String,
+    pub nombre: String,
+    pub valor: u32,
+}
+
+impl Ajuste {
+    pub fn permitido(&self) -> bool {
+        let empieza = |rama: &&str| {
+            self.clave.get(..rama.len()).is_some_and(|inicio| inicio.eq_ignore_ascii_case(rama))
+        };
+        PERMITIDAS.iter().any(empieza)
+            && !self.clave.contains(['"', '=', '\n'])
+            && !self.nombre.contains(['"', '=', '\n'])
+    }
+}
+
+/// Cómo estaba un ajuste antes de tocarlo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AjusteAntes {
+    pub ajuste: Ajuste,
+    pub antes: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Orden {
+    Apagar(String),
+    Restaurar(Antes),
+    Ajustar(Ajuste),
+    Devolver(AjusteAntes),
+}
+
+impl Orden {
+    fn escribir(&self) -> String {
+        let ajuste = |a: &Ajuste| format!("{}={}={}", a.valor, a.nombre, a.clave);
+        match self {
+            Self::Apagar(nombre) => format!("apagar={nombre}"),
+            Self::Restaurar(Antes { nombre, inicio, corriendo }) => {
+                format!("restaurar={inicio}={}={nombre}", u8::from(*corriendo))
+            }
+            Self::Ajustar(a) => format!("ajustar={}", ajuste(a)),
+            Self::Devolver(a) => {
+                let antes = a.antes.map_or("-".to_owned(), |antes| antes.to_string());
+                format!("devolver={antes}={}", ajuste(&a.ajuste))
+            }
+        }
+    }
+
+    /// Lo lee la copia con permiso de administrador, así que desconfía de todo.
+    fn leer(texto: &str) -> io::Result<Self> {
+        let ajuste = |texto: &str| {
+            let mut partes = texto.splitn(3, '=');
+            let valor = partes.next()?.parse().ok()?;
+            let nombre = partes.next()?.to_owned();
+            Some(Ajuste { valor, nombre, clave: partes.next()?.to_owned() })
+        };
+        let leer = || {
+            let (que, resto) = texto.split_once('=')?;
+            Some(match que {
+                "apagar" => Self::Apagar(resto.to_owned()),
+                "restaurar" => {
+                    let mut partes = resto.splitn(3, '=');
+                    let inicio = partes.next()?.parse().ok()?;
+                    if !(SERVICE_AUTO_START..=SERVICE_DISABLED).contains(&inicio) {
+                        return None;
+                    }
+                    let corriendo = partes.next()? == "1";
+                    Self::Restaurar(Antes { inicio, corriendo, nombre: partes.next()?.to_owned() })
+                }
+                "ajustar" => Self::Ajustar(ajuste(resto)?),
+                "devolver" => {
+                    let (antes, resto) = resto.split_once('=')?;
+                    let antes = if antes == "-" { None } else { Some(antes.parse().ok()?) };
+                    Self::Devolver(AjusteAntes { ajuste: ajuste(resto)?, antes })
+                }
+                _ => return None,
+            })
+        };
+        let orden = leer().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let permitida = match &orden {
+            Self::Apagar(nombre) | Self::Restaurar(Antes { nombre, .. }) => !nombre.is_empty(),
+            Self::Ajustar(a) | Self::Devolver(AjusteAntes { ajuste: a, .. }) => a.permitido(),
+        };
+        if permitida { Ok(orden) } else { Err(io::ErrorKind::PermissionDenied.into()) }
+    }
+
+    /// La hace y devuelve la que la deshace.
+    fn cumplir(&self) -> io::Result<Self> {
+        match self {
+            Self::Apagar(nombre) | Self::Restaurar(Antes { nombre, .. }) => {
+                let servicio = Abierto::nuevo(nombre, PERMISOS)?;
+                let vuelta = Self::Restaurar(servicio.estado(nombre)?);
+                let resultado = match self {
+                    Self::Restaurar(antes) => servicio.restaurar(antes),
+                    _ => servicio.apagar(),
+                };
+                if let Err(error) = resultado {
+                    if let Self::Restaurar(antes) = &vuelta {
+                        // Se informa el primer error; deshacer es lo mejor que queda por hacer.
+                        let _ = servicio.restaurar(antes);
+                    }
+                    return Err(error);
+                }
+                Ok(vuelta)
+            }
+            Self::Ajustar(ajuste) => {
+                let antes = leer_ajuste(ajuste)?;
+                escribir_ajuste(ajuste, Some(ajuste.valor))?;
+                Ok(Self::Devolver(AjusteAntes { ajuste: ajuste.clone(), antes }))
+            }
+            Self::Devolver(AjusteAntes { ajuste, antes }) => {
+                // Si otro la cambió después, ahora es suya.
+                if leer_ajuste(ajuste)? == Some(ajuste.valor) {
+                    escribir_ajuste(ajuste, *antes)?;
+                }
+                Ok(Self::Ajustar(ajuste.clone()))
+            }
+        }
+    }
+}
+
+const PERMISOS: u32 = SERVICE_QUERY_CONFIG
+    | SERVICE_QUERY_STATUS
+    | SERVICE_CHANGE_CONFIG
+    | SERVICE_ENUMERATE_DEPENDENTS
+    | SERVICE_START
+    | SERVICE_STOP;
+
+fn leer_ajuste(ajuste: &Ajuste) -> io::Result<Option<u32>> {
+    let Some(valor) = Registro::equipo().leer(&ajuste.clave, &ajuste.nombre)? else {
+        return Ok(None);
+    };
+    match (valor.tipo, <[u8; 4]>::try_from(valor.datos)) {
+        (REG_DWORD, Ok(datos)) => Ok(Some(u32::from_le_bytes(datos))),
+        _ => Err(io::Error::other(format!("{} isn't a number.", ajuste.nombre))),
+    }
+}
+
+fn escribir_ajuste(ajuste: &Ajuste, valor: Option<u32>) -> io::Result<()> {
+    let equipo = Registro::equipo();
+    match valor {
+        Some(valor) => {
+            let valor = Valor { tipo: REG_DWORD, datos: valor.to_le_bytes().to_vec() };
+            equipo.escribir(&ajuste.clave, &ajuste.nombre, &valor)
+        }
+        None => {
+            equipo.borrar_valor(&ajuste.clave, &ajuste.nombre)?;
+            equipo.borrar_si_vacia(&ajuste.clave)
+        }
+    }
+}
+
+/// Quien ve y cambia los servicios y los ajustes; en las pruebas es uno de mentira.
+pub trait Control: Send + Sync {
+    /// `None` si no existe.
+    fn consultar(&self, nombre: &str) -> io::Result<Option<Antes>>;
+    /// El valor actual, o `None` si no está puesto.
+    fn consultar_ajuste(&self, ajuste: &Ajuste) -> io::Result<Option<u32>>;
+    /// Los que están corriendo y dejarían de hacerlo sin él, en el orden en que hay que detenerlos.
+    fn dependientes(&self, nombre: &str) -> io::Result<Vec<String>>;
+    /// Todas o ninguna; con `seguir`, las que se puedan.
+    fn ordenar(&self, ordenes: &[Orden], seguir: bool) -> io::Result<()>;
+    /// Cierra lo que haya abierto de estos procesos y clases de ventana.
+    fn cerrar(&self, procesos: &[String], ventanas: &[String]) -> io::Result<()>;
+    /// Hace que la barra de tareas vuelva a leer sus íconos fijados.
+    fn refrescar_barra(&self);
+    /// Lo abre si ninguno de sus procesos está abierto.
+    fn abrir(&self, programa: &Programa) -> io::Result<()>;
+}
+
+/// El de verdad: consulta sin permisos y pide administrador para cambiar.
+pub struct ConPermiso {
+    pub programa: PathBuf,
+}
+
+impl Control for ConPermiso {
+    fn consultar(&self, nombre: &str) -> io::Result<Option<Antes>> {
+        match Abierto::nuevo(nombre, SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS) {
+            Ok(servicio) => servicio.estado(nombre).map(Some),
+            Err(error) if es(&error, ERROR_SERVICE_DOES_NOT_EXIST) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn consultar_ajuste(&self, ajuste: &Ajuste) -> io::Result<Option<u32>> {
+        leer_ajuste(ajuste)
+    }
+
+    fn cerrar(&self, procesos: &[String], ventanas: &[String]) -> io::Result<()> {
+        procesos::cerrar_ventanas(ventanas);
+        if procesos.is_empty() {
+            return Ok(());
+        }
+        for proceso in procesos::listar()?.iter().filter(|p| procesos.iter().any(|n| p.es(n))) {
+            // El que no se deja cerrar ahora ya no se abre la próxima vez.
+            let _ = proceso.cerrar();
+        }
+        Ok(())
+    }
+
+    fn refrescar_barra(&self) {
+        procesos::refrescar_barra();
+    }
+
+    fn abrir(&self, programa: &Programa) -> io::Result<()> {
+        if procesos::listar()?.iter().any(|p| programa.procesos.iter().any(|n| p.es(n))) {
+            return Ok(());
+        }
+        procesos::abrir(&programa.ruta, &entre_comillas(&programa.argumentos, ""))
+    }
+
+    fn dependientes(&self, nombre: &str) -> io::Result<Vec<String>> {
+        match Abierto::nuevo(nombre, SERVICE_ENUMERATE_DEPENDENTS) {
+            // Unos pocos no se dejan ver; la copia con permiso lo vuelve a mirar antes de apagar.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(Vec::new()),
+            servicio => servicio?.dependientes(),
+        }
+    }
+
+    fn ordenar(&self, ordenes: &[Orden], seguir: bool) -> io::Result<()> {
+        let seguir = seguir.then(|| SEGUIR.to_owned());
+        let ordenes: Vec<_> =
+            seguir.into_iter().chain(ordenes.iter().map(Orden::escribir)).collect();
+        if ordenes.iter().any(|o| o.contains('"')) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let argumentos: Vec<_> = ordenes.iter().map(|o| format!("\"{o}\"")).collect();
+        let argumentos = ancho(&format!("{ARGUMENTO} {}", argumentos.join(" ")));
+        let programa = ancho(&self.programa.display().to_string());
+        let verbo = ancho("runas");
+        let mut pedido = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            lpVerb: verbo.as_ptr(),
+            lpFile: programa.as_ptr(),
+            lpParameters: argumentos.as_ptr(),
+            nShow: SW_HIDE,
+            ..Default::default()
+        };
+        if unsafe { ShellExecuteExW(&mut pedido) } == 0 {
+            let error = io::Error::last_os_error();
+            return Err(match es(&error, ERROR_CANCELLED) {
+                true => io::Error::other("Administrator permission is needed."),
+                false => error,
+            });
+        }
+        let mut codigo = 1;
+        unsafe {
+            WaitForSingleObject(pedido.hProcess, INFINITE);
+            GetExitCodeProcess(pedido.hProcess, &mut codigo);
+            CloseHandle(pedido.hProcess);
+        }
+        match codigo {
+            0 => Ok(()),
+            codigo => Err(io::Error::from_raw_os_error(codigo as i32)),
+        }
+    }
+}
+
+/// Lo que hace la copia con permiso. Devuelve el código de salida.
+pub fn cumplir(argumentos: impl Iterator<Item = String>) -> i32 {
+    let cumplir = || {
+        let mut argumentos = argumentos.peekable();
+        let seguir = argumentos.next_if(|a| a == SEGUIR).is_some();
+        let ordenes = argumentos.map(|a| Orden::leer(&a)).collect::<io::Result<Vec<_>>>()?;
+        let mut vueltas = Vec::new();
+        for orden in &ordenes {
+            match orden.cumplir() {
+                Ok(vuelta) => vueltas.push(vuelta),
+                Err(_) if seguir => {}
+                Err(error) => {
+                    for vuelta in vueltas.iter().rev() {
+                        let _ = vuelta.cumplir();
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        // Uno que depende de otro no arranca hasta que los dos volvieron a estar habilitados.
+        for orden in &ordenes {
+            if let Orden::Restaurar(antes) = orden
+                && antes.corriendo
+            {
+                let _ = Abierto::nuevo(&antes.nombre, SERVICE_START).map(|s| s.arrancar());
+            }
+        }
+        Ok(())
+    };
+    match cumplir() {
+        Ok(()) => 0,
+        Err(error) => error.raw_os_error().unwrap_or(1),
+    }
+}
+
+fn es(error: &io::Error, codigo: u32) -> bool {
+    error.raw_os_error() == Some(codigo as i32)
+}
+
+fn bien(resultado: i32) -> io::Result<()> {
+    if resultado == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+struct Manija(SC_HANDLE);
+
+impl Drop for Manija {
+    fn drop(&mut self) {
+        unsafe { CloseServiceHandle(self.0) };
+    }
+}
+
+fn administrador(permisos: u32) -> io::Result<Manija> {
+    match unsafe { OpenSCManagerW(null(), null(), permisos) } {
+        nulo if nulo.is_null() => Err(io::Error::last_os_error()),
+        manija => Ok(Manija(manija)),
+    }
+}
+
+struct Abierto(Manija);
+
+impl Abierto {
+    fn nuevo(nombre: &str, permisos: u32) -> io::Result<Self> {
+        let todos = administrador(SC_MANAGER_CONNECT)?;
+        match unsafe { OpenServiceW(todos.0, ancho(nombre).as_ptr(), permisos) } {
+            nulo if nulo.is_null() => Err(io::Error::last_os_error()),
+            manija => Ok(Self(Manija(manija))),
+        }
+    }
+
+    fn manija(&self) -> SC_HANDLE {
+        self.0.0
+    }
+
+    fn fase(&self) -> io::Result<u32> {
+        let mut estado = SERVICE_STATUS_PROCESS::default();
+        let largo = size_of::<SERVICE_STATUS_PROCESS>() as u32;
+        bien(unsafe {
+            QueryServiceStatusEx(
+                self.manija(),
+                SC_STATUS_PROCESS_INFO,
+                (&raw mut estado).cast(),
+                largo,
+                &mut 0,
+            )
+        })?;
+        Ok(estado.dwCurrentState)
+    }
+
+    fn estado(&self, nombre: &str) -> io::Result<Antes> {
+        // 8 KiB es el máximo que devuelve Windows.
+        let mut datos = [0u64; 1024];
+        let config = datos.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
+        bien(unsafe {
+            QueryServiceConfigW(self.manija(), config, size_of_val(&datos) as u32, &mut 0)
+        })?;
+        let config = unsafe { &*config };
+        if config.dwServiceType & SERVICE_WIN32 == 0 {
+            return Err(io::Error::other(format!("{nombre} is a driver, not a service.")));
+        }
+        Ok(Antes {
+            nombre: nombre.to_owned(),
+            inicio: config.dwStartType,
+            corriendo: self.fase()? != SERVICE_STOPPED,
+        })
+    }
+
+    fn inicio(&self, inicio: u32) -> io::Result<()> {
+        bien(unsafe {
+            ChangeServiceConfigW(
+                self.manija(),
+                SERVICE_NO_CHANGE,
+                inicio,
+                SERVICE_NO_CHANGE,
+                null(),
+                null(),
+                null_mut(),
+                null(),
+                null(),
+                null(),
+                null(),
+            )
+        })
+    }
+
+    fn apagar(&self) -> io::Result<()> {
+        if !self.dependientes()?.is_empty() {
+            return Err(io::Error::from_raw_os_error(ERROR_DEPENDENT_SERVICES_RUNNING as i32));
+        }
+        // Primero deshabilitar: así nada lo vuelve a encender mientras se detiene.
+        self.inicio(SERVICE_DISABLED)?;
+        let mut estado = SERVICE_STATUS::default();
+        match bien(unsafe { ControlService(self.manija(), SERVICE_CONTROL_STOP, &mut estado) }) {
+            Err(error) if !es(&error, ERROR_SERVICE_NOT_ACTIVE) => return Err(error),
+            _ => {}
+        }
+        let limite = Instant::now() + Duration::from_secs(20);
+        while self.fase()? != SERVICE_STOPPED {
+            if Instant::now() > limite {
+                return Err(io::Error::from_raw_os_error(ERROR_SERVICE_REQUEST_TIMEOUT as i32));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
+    fn restaurar(&self, antes: &Antes) -> io::Result<()> {
+        self.inicio(antes.inicio)?;
+        if antes.corriendo {
+            self.arrancar();
+        }
+        Ok(())
+    }
+
+    /// Si ahora no arranca, ya quedó configurado para hacerlo cuando corresponda.
+    fn arrancar(&self) {
+        unsafe { StartServiceW(self.manija(), 0, null()) };
+    }
+
+    fn dependientes(&self) -> io::Result<Vec<String>> {
+        let mut datos: Vec<u64> = Vec::new();
+        loop {
+            let (mut falta, mut cantidad) = (0, 0);
+            let resultado = bien(unsafe {
+                EnumDependentServicesW(
+                    self.manija(),
+                    SERVICE_ACTIVE,
+                    datos.as_mut_ptr().cast(),
+                    (datos.len() * 8) as u32,
+                    &mut falta,
+                    &mut cantidad,
+                )
+            });
+            match resultado {
+                Ok(()) => {}
+                Err(error) if es(&error, ERROR_MORE_DATA) => {
+                    datos.resize(falta as usize / 8 + 1, 0);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+            let puntero = datos.as_ptr().cast::<ENUM_SERVICE_STATUSW>();
+            return Ok((0..cantidad as usize)
+                .map(|i| unsafe { texto((*puntero.add(i)).lpServiceName) })
+                .collect());
+        }
+    }
+
+    fn descripcion(&self) -> String {
+        let mut datos = [0u64; 1024];
+        let leida = bien(unsafe {
+            QueryServiceConfig2W(
+                self.manija(),
+                SERVICE_CONFIG_DESCRIPTION,
+                datos.as_mut_ptr().cast(),
+                size_of_val(&datos) as u32,
+                &mut 0,
+            )
+        });
+        let descripcion = unsafe { &*datos.as_ptr().cast::<SERVICE_DESCRIPTIONW>() }.lpDescription;
+        match leida {
+            Ok(()) if !descripcion.is_null() => unsafe { texto(descripcion) },
+            _ => String::new(),
+        }
+    }
+}
+
+/// Todos los servicios, menos las copias por usuario: su nombre cambia en cada sesión.
+pub fn listar() -> io::Result<Vec<Servicio>> {
+    let todos = administrador(SC_MANAGER_ENUMERATE_SERVICE)?;
+    let mut servicios = Vec::new();
+    let mut desde = 0;
+    let mut datos = vec![0u64; 32 * 1024];
+    loop {
+        let mut cantidad = 0;
+        let resultado = bien(unsafe {
+            EnumServicesStatusExW(
+                todos.0,
+                SC_ENUM_PROCESS_INFO,
+                SERVICE_WIN32,
+                SERVICE_STATE_ALL,
+                datos.as_mut_ptr().cast(),
+                (datos.len() * 8) as u32,
+                &mut 0,
+                &mut cantidad,
+                &mut desde,
+                null(),
+            )
+        });
+        let sigue = match resultado {
+            Ok(()) => false,
+            Err(error) if es(&error, ERROR_MORE_DATA) => true,
+            Err(error) => return Err(error),
+        };
+        let parte = unsafe {
+            std::slice::from_raw_parts(
+                datos.as_ptr().cast::<ENUM_SERVICE_STATUS_PROCESSW>(),
+                cantidad as usize,
+            )
+        };
+        servicios.extend(
+            parte
+                .iter()
+                .filter(|s| {
+                    s.ServiceStatusProcess.dwServiceType & SERVICE_USERSERVICE_INSTANCE == 0
+                })
+                .map(|s| Servicio {
+                    nombre: unsafe { texto(s.lpServiceName) },
+                    visible: unsafe { texto(s.lpDisplayName) },
+                    pid: s.ServiceStatusProcess.dwProcessId,
+                }),
+        );
+        if !sigue {
+            return Ok(servicios);
+        }
+    }
+}
+
+/// Por nombre de servicio. Los que no se dejan consultar no figuran.
+pub fn detalles() -> io::Result<HashMap<String, Detalle>> {
+    let detalle = |nombre: &str| {
+        let servicio = Abierto::nuevo(nombre, SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS).ok()?;
+        let inicio = match servicio.estado(nombre).ok()?.inicio {
+            SERVICE_DISABLED => Inicio::Deshabilitado,
+            SERVICE_DEMAND_START => Inicio::Manual,
+            _ => Inicio::Automatico,
+        };
+        Some(Detalle { inicio, descripcion: servicio.descripcion() })
+    };
+    let todos = listar()?.into_iter();
+    Ok(todos.filter_map(|s| Some((s.nombre.clone(), detalle(&s.nombre)?))).collect())
+}
+
+/// Un aviso de Windows, para cuando no se puede abrir la ventana.
+pub fn mostrar_error(titulo: &str, texto: &str) {
+    let (titulo, texto) = (ancho(titulo), ancho(texto));
+    unsafe { MessageBoxW(null_mut(), texto.as_ptr(), titulo.as_ptr(), MB_OK | MB_ICONERROR) };
+}
+
+/// # Safety
+/// `puntero` termina en cero.
+unsafe fn texto(puntero: *const u16) -> String {
+    unsafe {
+        let largo = (0..).take_while(|&i| *puntero.add(i) != 0).count();
+        String::from_utf16_lossy(std::slice::from_raw_parts(puntero, largo))
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn las_ordenes_llegan_iguales() {
+        let antes = Antes { nombre: "Steam = Client Service".into(), inicio: 3, corriendo: true };
+        let ajuste = Ajuste {
+            clave: r"SOFTWARE\Policies\Microsoft\Dsh".into(),
+            nombre: "AllowNewsAndInterests".into(),
+            valor: 0,
+        };
+        let ordenes = [
+            Orden::Apagar("Con espacio".into()),
+            Orden::Restaurar(antes),
+            Orden::Ajustar(ajuste.clone()),
+            Orden::Devolver(AjusteAntes { ajuste: ajuste.clone(), antes: None }),
+            Orden::Devolver(AjusteAntes { ajuste, antes: Some(7) }),
+        ];
+        for orden in ordenes {
+            assert_eq!(Orden::leer(&orden.escribir()).unwrap(), orden);
+        }
+        for valida in ["apagar=WinDefend", "restaurar=4=0=RpcSs"] {
+            assert!(Orden::leer(valida).is_ok(), "{valida}");
+        }
+        for mala in [
+            "apagar=",
+            "restaurar=0=1=x",
+            "borrar=x",
+            "apagar",
+            r"ajustar=1=Shell=SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+            r"devolver=x=1=a=SOFTWARE\Policies\b",
+        ] {
+            assert!(Orden::leer(mala).is_err(), "{mala}");
+        }
+    }
+
+    #[test]
+    fn consulta_servicios_reales_sin_permisos() {
+        let control = ConPermiso { programa: PathBuf::new() };
+        assert!(control.consultar("RpcSs").unwrap().unwrap().corriendo);
+        assert_eq!(control.consultar("NoExisteEsteServicio").unwrap(), None);
+        assert!(listar().unwrap().iter().any(|s| s.nombre == "RpcSs" && s.pid != 0));
+        assert!(!control.dependientes("EventSystem").unwrap().is_empty());
+        let detalles = detalles().unwrap();
+        assert_eq!(detalles["RpcSs"].inicio, Inicio::Automatico);
+        assert!(!detalles["RpcSs"].descripcion.is_empty());
+    }
+}

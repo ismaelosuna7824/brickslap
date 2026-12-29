@@ -1,0 +1,16 @@
+id = "edge"
+nombre = "Edge in the background"
+original = "Edge in the background"
+descripcion = "Edge preloads and keeps running after you close its windows."
+nota = "Edge still works when you open it. Its settings will say it's managed by your organization."
+prescindible = true
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Edge'
+nombre = "StartupBoostEnabled"
+valor = 0
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Edge'
+nombre = "BackgroundModeEnabled"
+valor = 0

@@ -1,0 +1,12 @@
+id = "widgets"
+nombre = "Widgets"
+original = "Windows Widgets"
+descripcion = "News and weather on the taskbar."
+procesos = ["WidgetBoard.exe", "Widgets.exe", "WidgetService.exe"]
+prescindible = true
+
+# En Windows 11 25H2+ UCPD bloquea AllowNewsAndInterests; esta política es la vigente.
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Dsh'
+nombre = "DisableWidgetsBoard"
+valor = 0

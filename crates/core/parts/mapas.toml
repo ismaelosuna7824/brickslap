@@ -1,0 +1,6 @@
+id = "mapas"
+nombre = "Offline maps"
+original = "Downloaded Maps Manager"
+descripcion = "Downloads and updates maps for other apps."
+servicios = ["MapsBroker"]
+prescindible = true

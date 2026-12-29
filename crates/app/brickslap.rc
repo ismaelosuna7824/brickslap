@@ -1,0 +1,24 @@
+1 ICON "../../assets/icon.ico"
+
+1 VERSIONINFO
+FILEVERSION NUMEROS
+PRODUCTVERSION NUMEROS
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Brickslap"
+            VALUE "FileVersion", VERSION
+            VALUE "InternalName", "brickslap"
+            VALUE "LegalCopyright", "MIT License"
+            VALUE "OriginalFilename", "brickslap.exe"
+            VALUE "ProductName", "Brickslap"
+            VALUE "ProductVersion", VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

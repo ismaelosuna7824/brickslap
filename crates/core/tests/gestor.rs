@@ -1,0 +1,583 @@
+//! Contra una rama propia del registro y servicios de mentira: no tocan nada real.
+
+use brickslap_core::conector::Conector;
+use brickslap_core::pieza::Pieza;
+use brickslap_core::registro::{Registro, Valor};
+use brickslap_core::sistema::{Ajuste, Antes, Control, Orden, Servicio};
+use brickslap_core::{Activo, Gestor, Opciones, Pedido, Programa};
+use std::collections::BTreeMap;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::{fs, io};
+
+const SHELL: &str = r"Software\Classes\Directory\shell";
+const EXPLORE: &str = r"Software\Classes\Directory\shell\explore";
+const COMANDO: &str = r"Software\Classes\Directory\shell\Brickslap\command";
+const EXPLORADOR: &str = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
+const BARRA: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband";
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const AUTOMATICO: u32 = 2;
+const DESHABILITADO: u32 = 4;
+
+/// Nombre → (inicio, corriendo).
+#[derive(Default)]
+struct Servicios {
+    estado: Mutex<BTreeMap<String, (u32, bool)>>,
+    /// Nombre del ajuste → valor.
+    ajustes: Mutex<BTreeMap<String, u32>>,
+    permisos: AtomicUsize,
+    abiertos: Mutex<Vec<String>>,
+    sin_permiso: AtomicBool,
+}
+
+#[derive(Clone, Default)]
+struct Falsos(Arc<Servicios>);
+
+impl Control for Falsos {
+    fn consultar(&self, nombre: &str) -> io::Result<Option<Antes>> {
+        let estado = self.0.estado.lock().unwrap();
+        Ok(estado.get(nombre).map(|&(inicio, corriendo)| Antes {
+            nombre: nombre.into(),
+            inicio,
+            corriendo,
+        }))
+    }
+
+    fn consultar_ajuste(&self, ajuste: &Ajuste) -> io::Result<Option<u32>> {
+        Ok(self.0.ajustes.lock().unwrap().get(&ajuste.nombre).copied())
+    }
+
+    fn cerrar(&self, _: &[String], _: &[String]) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn refrescar_barra(&self) {}
+
+    fn abrir(&self, programa: &Programa) -> io::Result<()> {
+        self.0.abiertos.lock().unwrap().push(programa.nombre.clone());
+        Ok(())
+    }
+
+    fn dependientes(&self, nombre: &str) -> io::Result<Vec<String>> {
+        let todos =
+            [("Base", vec!["Medio", "Punta"]), ("Medio", vec!["Punta"]), ("Red", vec!["mpssvc"])];
+        let suyos = todos.into_iter().find(|(n, _)| *n == nombre).map(|(_, d)| d);
+        Ok(suyos.unwrap_or_default().into_iter().map(String::from).collect())
+    }
+
+    fn ordenar(&self, ordenes: &[Orden], seguir: bool) -> io::Result<()> {
+        self.0.permisos.fetch_add(1, Ordering::Relaxed);
+        if self.0.sin_permiso.load(Ordering::Relaxed) {
+            return Err(io::Error::other("sin permiso"));
+        }
+        let mut estado = self.0.estado.lock().unwrap();
+        for orden in ordenes {
+            let mut ajustes = self.0.ajustes.lock().unwrap();
+            match orden.clone() {
+                Orden::Apagar(nombre) if nombre == "Terco" => {
+                    assert!(seguir, "sin seguir, esto deshace todo");
+                }
+                Orden::Apagar(nombre) => drop(estado.insert(nombre, (DESHABILITADO, false))),
+                Orden::Restaurar(a) => drop(estado.insert(a.nombre, (a.inicio, a.corriendo))),
+                Orden::Ajustar(a) => drop(ajustes.insert(a.nombre, a.valor)),
+                Orden::Devolver(a) => match a.antes {
+                    Some(antes) => drop(ajustes.insert(a.ajuste.nombre, antes)),
+                    None => drop(ajustes.remove(&a.ajuste.nombre)),
+                },
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Prueba {
+    rama: String,
+    carpeta: PathBuf,
+    servicios: Falsos,
+}
+
+impl Prueba {
+    fn nueva(nombre: &str) -> Self {
+        let unico = format!("BrickslapPrueba-{}-{nombre}", std::process::id());
+        let carpeta = std::env::temp_dir().join(&unico);
+        fs::create_dir_all(&carpeta).unwrap();
+        let servicios = Falsos::default();
+        servicios.0.estado.lock().unwrap().insert("WSearch".into(), (AUTOMATICO, true));
+        Self { rama: format!(r"Software\{unico}"), carpeta, servicios }
+    }
+
+    fn registro(&self) -> Registro {
+        Registro::aislado(&self.rama)
+    }
+
+    fn gestor(&self) -> Gestor {
+        let sistema = Box::new(self.servicios.clone());
+        Gestor::nuevo(self.registro(), sistema, self.carpeta.clone(), self.carpeta.join("fijados"))
+    }
+
+    fn pieza(&self, id: &str) -> Pieza {
+        self.gestor().catalogo().pieza(id).unwrap().clone()
+    }
+
+    /// Un programa «instalado» que reemplaza a `pieza`.
+    fn programa(&self, pieza: &str, nombre: &str) -> Conector {
+        let programa = self.carpeta.join(format!("{nombre}.exe"));
+        fs::write(&programa, "").unwrap();
+        let id = self.gestor().agregar_programa(&self.pieza(pieza), &programa).unwrap();
+        self.gestor().catalogo().conector(&id).unwrap().clone()
+    }
+
+    fn poner(&self, pieza: &str, con: Option<&Conector>, opciones: &Opciones) -> io::Result<()> {
+        self.gestor().aplicar(&[Pedido {
+            pieza: self.pieza(pieza),
+            conector: con.cloned(),
+            opciones: opciones.clone(),
+        }])
+    }
+
+    fn sacar(&self, pieza: &str) -> io::Result<()> {
+        self.gestor().restaurar(&[pieza.to_owned()])
+    }
+
+    fn ajuste(&self, nombre: &str) -> Option<u32> {
+        self.servicios.0.ajustes.lock().unwrap().get(nombre).copied()
+    }
+
+    fn activo(&self, pieza: &str) -> Option<Activo> {
+        self.gestor().estado().unwrap().activos.remove(pieza)
+    }
+
+    fn problema(&self, pieza: &str) -> Option<String> {
+        self.gestor().problema(&self.activo(pieza).unwrap()).unwrap()
+    }
+
+    fn wsearch(&self) -> (u32, bool) {
+        self.servicios.0.estado.lock().unwrap()["WSearch"]
+    }
+
+    fn sin_permiso(&self, valor: bool) {
+        self.servicios.0.sin_permiso.store(valor, Ordering::Relaxed);
+    }
+
+    fn texto(&self, clave: &str, nombre: &str) -> Option<String> {
+        let datos = self.registro().leer(clave, nombre).unwrap()?.datos;
+        let letras: Vec<u16> = datos.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+        Some(String::from_utf16(&letras).unwrap().trim_end_matches('\0').to_owned())
+    }
+
+    fn permisos(&self) -> usize {
+        self.servicios.0.permisos.load(Ordering::Relaxed)
+    }
+
+    fn limpio(&self) -> bool {
+        !self.registro().existe("Software").unwrap()
+            && !self.carpeta.join("state.json").exists()
+            && !self.gestor().archivo_restaurar().exists()
+    }
+}
+
+impl Drop for Prueba {
+    fn drop(&mut self) {
+        let _ =
+            Command::new("reg").args(["delete", &format!(r"HKCU\{}", self.rama), "/f"]).output();
+        let _ = fs::remove_dir_all(&self.carpeta);
+    }
+}
+
+fn opciones(funciones: &[&str], apagada: bool) -> Opciones {
+    Opciones { funciones: funciones.iter().map(|&f| f.into()).collect(), apagada }
+}
+
+#[test]
+fn activar_y_restaurar_no_deja_rastros() {
+    let prueba = Prueba::nueva("rastros");
+    let nuevo = prueba.programa("explorador", "Mi Explorador");
+    prueba
+        .poner("explorador", Some(&nuevo), &opciones(&["icono", "carpetas", "win-e"], false))
+        .unwrap();
+
+    let ruta = prueba.carpeta.join("Mi Explorador.exe");
+    assert_eq!(prueba.texto(SHELL, "").as_deref(), Some("Brickslap"));
+    assert_eq!(prueba.texto(COMANDO, ""), Some(format!("\"{}\" \"%V\"", ruta.display())));
+    for verbo in ["open", "opennewwindow"] {
+        let clave = format!(r"{EXPLORADOR}\shell\{verbo}\command");
+        assert_eq!(prueba.texto(&clave, ""), Some(format!("\"{}\"", ruta.display())));
+        assert_eq!(prueba.texto(&clave, "DelegateExecute").as_deref(), Some(""));
+    }
+    assert_eq!(prueba.ajuste("EnabledState"), Some(1));
+    assert!(!prueba.registro().existe(RUN).unwrap(), "nada nuestro arranca con Windows");
+
+    prueba.sacar("explorador").unwrap();
+    assert!(prueba.limpio());
+}
+
+#[test]
+fn el_icono_fijado_cambia_y_vuelve_igual() {
+    let prueba = Prueba::nueva("icono");
+    let registro = prueba.registro();
+    let fijados = prueba.carpeta.join("fijados");
+    fs::create_dir_all(&fijados).unwrap();
+    let utf16 = |t: &str| t.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+    let binario = |datos: Vec<u8>| Valor { tipo: 3, datos };
+    // Una sola entrada: [0][largo][ubicación][0xFF], y su acceso directo.
+    let ubicacion = utf16("File Explorer.lnk\0");
+    let largo = (ubicacion.len() as u32).to_le_bytes();
+    let lista = binario([&[0][..], &largo, &ubicacion, &[0xFF]].concat());
+    let resueltos = binario(vec![2, 0, 0, 0, 7, 7]);
+    registro.escribir(BARRA, "Favorites", &lista).unwrap();
+    registro.escribir(BARRA, "FavoritesResolve", &resueltos).unwrap();
+
+    let icono = opciones(&["icono"], false);
+    let accesos =
+        || fs::read_dir(&fijados).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
+    for nombre in ["uno", "dos"] {
+        let programa = prueba.programa("explorador", nombre);
+        prueba.poner("explorador", Some(&programa), &icono).unwrap();
+        assert_eq!(accesos(), [format!("{nombre}.lnk").as_str()]);
+        let ahora = registro.leer(BARRA, "Favorites").unwrap().unwrap().datos;
+        let nombra = |t: &str| ahora.windows(t.len() * 2).any(|parte| parte == utf16(t));
+        assert!(
+            nombra(&format!("{nombre}.lnk")) && nombra(&format!("Brickslap.explorador-{nombre}"))
+        );
+        assert!(!nombra("File Explorer.lnk"));
+    }
+    prueba.sacar("explorador").unwrap();
+    assert!(accesos().is_empty());
+    assert_eq!(registro.leer(BARRA, "Favorites").unwrap(), Some(lista));
+    assert_eq!(registro.leer(BARRA, "FavoritesResolve").unwrap(), Some(resueltos));
+}
+
+#[test]
+fn el_escritorio_vuelve_solo_si_falta_la_app() {
+    let prueba = Prueba::nueva("escritorio");
+    let nuevo = prueba.programa("escritorio", "Mi Escritorio");
+    prueba.poner("escritorio", Some(&nuevo), &opciones(&["escritorio"], false)).unwrap();
+    let sesion = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
+    let orden = prueba.texto(sesion, "Shell").unwrap();
+    assert!(!orden.contains(','), "Windows lo partiría en dos: {orden}");
+
+    // La orden de verdad, con la rama de la prueba y sin abrir nada.
+    let ruta = prueba.carpeta.join("Mi Escritorio.exe");
+    let correr = || {
+        let orden = orden
+            .replace(r"HKCU\", &format!(r"HKCU\{}\", prueba.rama))
+            .replace("start \"\"", "echo");
+        let (programa, resto) = orden.split_once(' ').unwrap();
+        let salida = Command::new(programa).raw_arg(resto).output().unwrap();
+        String::from_utf8_lossy(&salida.stdout).into_owned()
+    };
+    assert!(correr().contains("Mi Escritorio.exe"));
+    assert!(prueba.texto(sesion, "Shell").is_some());
+    fs::remove_file(ruta).unwrap();
+    assert!(correr().contains("explorer.exe"));
+    assert_eq!(prueba.texto(sesion, "Shell"), None);
+
+    prueba.sacar("escritorio").unwrap();
+    assert!(prueba.limpio());
+}
+
+#[test]
+fn vuelve_lo_que_habia_antes_aunque_se_cambie_de_programa() {
+    let prueba = Prueba::nueva("previo");
+    let registro = prueba.registro();
+    // REG_EXPAND_SZ: también tiene que volver el tipo.
+    let previo = Valor { tipo: 2, ..Valor::texto("otro-programa") };
+    registro.escribir(SHELL, "", &previo).unwrap();
+    registro.escribir(EXPLORE, "ajeno", &Valor::texto("intacto")).unwrap();
+
+    let carpetas = opciones(&["carpetas"], false);
+    prueba.poner("explorador", Some(&prueba.programa("explorador", "uno")), &carpetas).unwrap();
+    prueba.poner("explorador", Some(&prueba.programa("explorador", "dos")), &carpetas).unwrap();
+    assert!(prueba.texto(COMANDO, "").unwrap().contains("dos.exe"));
+    assert!(!registro.existe(&format!(r"{EXPLORE}\command")).unwrap());
+
+    prueba.sacar("explorador").unwrap();
+    assert_eq!(registro.leer(SHELL, "").unwrap(), Some(previo));
+    assert_eq!(prueba.texto(EXPLORE, "ajeno").as_deref(), Some("intacto"));
+    assert!(!registro.existe(RUN).unwrap());
+}
+
+#[test]
+fn al_cambiar_de_programa_explorar_tambien_cambia() {
+    let prueba = Prueba::nueva("explorar");
+    let carpetas = opciones(&["carpetas"], false);
+    for nombre in ["uno", "dos"] {
+        let programa = prueba.programa("explorador", nombre);
+        prueba.poner("explorador", Some(&programa), &carpetas).unwrap();
+        let comando = prueba.texto(&format!(r"{EXPLORE}\command"), "").unwrap();
+        assert!(comando.contains(&format!("{nombre}.exe")), "{comando}");
+    }
+}
+
+#[test]
+fn respeta_lo_que_otro_programa_cambio_despues() {
+    let prueba = Prueba::nueva("ajeno");
+    let nuevo = prueba.programa("explorador", "uno");
+    prueba.poner("explorador", Some(&nuevo), &opciones(&["carpetas"], false)).unwrap();
+    assert_eq!(prueba.problema("explorador"), None);
+
+    prueba.registro().escribir(SHELL, "", &Valor::texto("tercero")).unwrap();
+    assert!(prueba.problema("explorador").unwrap().contains("Another program"));
+
+    prueba.sacar("explorador").unwrap();
+    assert_eq!(prueba.texto(SHELL, "").as_deref(), Some("tercero"));
+    assert_eq!(prueba.texto(COMANDO, ""), None);
+}
+
+#[test]
+fn se_recupera_de_un_corte_a_la_mitad() {
+    let prueba = Prueba::nueva("corte");
+    let nuevo = prueba.programa("explorador", "uno");
+    prueba.poner("explorador", Some(&nuevo), &opciones(&["carpetas"], false)).unwrap();
+    // Como si solo hubiera llegado a escribir una parte.
+    let mut parcial = prueba.activo("explorador").unwrap().respaldo;
+    parcial.cambios.retain(|c| c.clave == COMANDO);
+    parcial.revertir(&prueba.registro()).unwrap();
+
+    prueba.sacar("explorador").unwrap();
+    assert!(prueba.limpio());
+}
+
+#[test]
+fn sin_programa_no_toca_nada_y_avisa() {
+    let prueba = Prueba::nueva("falta");
+    let nuevo = prueba.programa("explorador", "uno");
+    let ruta = prueba.carpeta.join("uno.exe");
+    let carpetas = opciones(&["carpetas"], false);
+
+    assert!(prueba.poner("explorador", None, &carpetas).is_err());
+    fs::remove_file(&ruta).unwrap();
+    assert!(prueba.poner("explorador", Some(&nuevo), &carpetas).is_err());
+    assert!(prueba.limpio());
+
+    fs::write(&ruta, "").unwrap();
+    prueba.poner("explorador", Some(&nuevo), &carpetas).unwrap();
+    fs::remove_file(&ruta).unwrap();
+    assert!(prueba.problema("explorador").unwrap().contains("no longer installed"));
+}
+
+#[test]
+fn apaga_un_servicio_y_lo_devuelve_como_estaba() {
+    let prueba = Prueba::nueva("servicio");
+    prueba.poner("busqueda", None, &opciones(&[], true)).unwrap();
+    assert_eq!(prueba.wsearch(), (DESHABILITADO, false));
+
+    // Volver a aplicar no confunde «apagado» con el estado original.
+    prueba.poner("busqueda", None, &opciones(&[], true)).unwrap();
+    assert_eq!(prueba.permisos(), 1);
+
+    prueba.sacar("busqueda").unwrap();
+    assert_eq!(prueba.wsearch(), (AUTOMATICO, true));
+    assert!(prueba.limpio());
+}
+
+#[test]
+fn negar_el_permiso_no_cambia_nada() {
+    let prueba = Prueba::nueva("permiso");
+    let nuevo = prueba.programa("explorador", "uno");
+    let carpetas = opciones(&["carpetas"], false);
+    prueba.poner("explorador", Some(&nuevo), &carpetas).unwrap();
+    prueba.sin_permiso(true);
+    let todo = prueba.pieza("explorador").completa();
+    assert!(prueba.poner("explorador", Some(&nuevo), &todo).is_err());
+    assert_eq!(prueba.activo("explorador").unwrap().opciones(), carpetas);
+    assert_eq!(prueba.problema("explorador"), None);
+    prueba.sacar("explorador").unwrap();
+    assert!(prueba.poner("busqueda", None, &opciones(&[], true)).is_err());
+    assert!(prueba.limpio());
+
+    prueba.sin_permiso(false);
+    prueba.poner("busqueda", None, &opciones(&[], true)).unwrap();
+    prueba.sin_permiso(true);
+    assert!(prueba.sacar("busqueda").is_err());
+    assert!(prueba.activo("busqueda").unwrap().apagada, "sigue apagado y se puede reintentar");
+
+    prueba.sin_permiso(false);
+    prueba.sacar("busqueda").unwrap();
+    assert_eq!(prueba.wsearch(), (AUTOMATICO, true));
+    assert!(prueba.limpio());
+}
+
+#[test]
+fn avisa_y_repara_si_windows_enciende_el_servicio() {
+    let prueba = Prueba::nueva("revive");
+    prueba.poner("busqueda", None, &opciones(&[], true)).unwrap();
+    prueba.servicios.0.estado.lock().unwrap().insert("WSearch".into(), (3, true));
+    assert!(prueba.problema("busqueda").unwrap().contains("turned WSearch back on"));
+
+    prueba.poner("busqueda", None, &opciones(&[], true)).unwrap();
+    assert_eq!(prueba.problema("busqueda"), None);
+    prueba.sacar("busqueda").unwrap();
+    assert_eq!(prueba.wsearch(), (AUTOMATICO, true));
+}
+
+#[test]
+fn las_piezas_no_se_pisan_y_comparten_un_permiso() {
+    let prueba = Prueba::nueva("varias");
+    prueba.servicios.0.ajustes.lock().unwrap().insert("AllowTelemetry".into(), 3);
+    prueba.servicios.0.estado.lock().unwrap().insert("DiagTrack".into(), (AUTOMATICO, true));
+    let explorador = prueba.programa("explorador", "uno");
+    prueba.poner("explorador", Some(&explorador), &opciones(&["carpetas"], false)).unwrap();
+    assert_eq!(prueba.permisos(), 0, "carpetas no pide administrador");
+
+    let pedidos: Vec<_> = ["widgets", "telemetria", "busqueda"]
+        .map(|id| prueba.pieza(id))
+        .into_iter()
+        .map(|pieza| Pedido { opciones: pieza.completa(), pieza, conector: None })
+        .collect();
+    prueba.gestor().aplicar(&pedidos).unwrap();
+    assert_eq!(prueba.permisos(), 1);
+    assert_eq!(prueba.ajuste("DisableWidgetsBoard"), Some(0));
+    assert_eq!(prueba.ajuste("AllowTelemetry"), Some(0));
+    assert_eq!(prueba.wsearch(), (DESHABILITADO, false));
+
+    prueba.sacar("explorador").unwrap();
+    assert_eq!(prueba.wsearch(), (DESHABILITADO, false));
+    let resto = ["widgets", "telemetria", "busqueda"].map(String::from);
+    prueba.gestor().restaurar(&resto).unwrap();
+    assert_eq!(prueba.permisos(), 2);
+    assert_eq!(prueba.ajuste("DisableWidgetsBoard"), None);
+    assert_eq!(prueba.ajuste("AllowTelemetry"), Some(3));
+    assert_eq!(prueba.wsearch(), (AUTOMATICO, true));
+    assert!(prueba.limpio());
+}
+
+#[test]
+fn un_reemplazo_residente_lo_inicia_windows() {
+    let prueba = Prueba::nueva("residente");
+    let conector = prueba.programa("busqueda", "buscador");
+    prueba.poner("busqueda", Some(&conector), &opciones(&[], true)).unwrap();
+    let esperado = format!("\"{}\"", prueba.carpeta.join("buscador.exe").display());
+    assert_eq!(*prueba.servicios.0.abiertos.lock().unwrap(), ["buscador"]);
+    assert_eq!(prueba.texto(RUN, "Brickslap busqueda"), Some(esperado));
+    prueba.sacar("busqueda").unwrap();
+    assert!(prueba.limpio());
+}
+
+#[test]
+fn cualquier_servicio_puede_ser_una_pieza() {
+    let prueba = Prueba::nueva("cualquiera");
+    let servicio =
+        |nombre: &str| Servicio { nombre: nombre.into(), visible: nombre.into(), pid: 0 };
+    prueba.servicios.0.estado.lock().unwrap().insert("Cola Rara".into(), (AUTOMATICO, false));
+
+    let id = prueba.gestor().agregar_servicio(&servicio("Cola Rara")).unwrap();
+    assert_eq!(prueba.gestor().agregar_servicio(&servicio("cola rara")).unwrap(), id);
+    assert!(prueba.programa(&id, "cola nueva").residente);
+    prueba.poner(&id, None, &opciones(&[], true)).unwrap();
+    assert_eq!(prueba.servicios.consultar("Cola Rara").unwrap().unwrap().inicio, DESHABILITADO);
+    prueba.sacar(&id).unwrap();
+    assert_eq!(prueba.servicios.consultar("Cola Rara").unwrap().unwrap().inicio, AUTOMATICO);
+
+    assert_eq!(prueba.gestor().agregar_servicio(&servicio("wsearch")).unwrap(), "busqueda");
+    assert_eq!(
+        prueba.gestor().agregar_servicio(&servicio("WinDefend")).unwrap(),
+        "servicio-windefend"
+    );
+}
+
+#[test]
+fn apaga_muchos_servicios_con_un_permiso_y_dice_cual_no_se_dejo() {
+    let prueba = Prueba::nueva("muchos");
+    for nombre in ["Base", "Medio", "Punta", "Terco"] {
+        prueba.servicios.0.estado.lock().unwrap().insert(nombre.into(), (AUTOMATICO, true));
+    }
+    let gestor = prueba.gestor();
+    let nombres = |lista: &[&str]| lista.iter().map(|&n| n.to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        gestor.planear_apagado(&nombres(&["Medio", "Base", "Terco"])).unwrap(),
+        ["Punta", "Medio", "Base", "Terco"]
+    );
+    assert_eq!(gestor.planear_apagado(&nombres(&["Red"])).unwrap(), ["mpssvc", "Red"]);
+
+    let servicio =
+        |nombre: &str| Servicio { nombre: nombre.into(), visible: nombre.into(), pid: 0 };
+    let todos = ["Punta", "Medio", "Base", "Terco", "WSearch"].map(servicio);
+    assert_eq!(gestor.apagar_servicios(&todos).unwrap(), ["Terco"]);
+    assert_eq!(prueba.permisos(), 1);
+    assert_eq!(prueba.wsearch(), (DESHABILITADO, false));
+    let puestas: Vec<_> = gestor.estado().unwrap().activos.into_keys().collect();
+    assert_eq!(puestas, ["busqueda", "servicio-base", "servicio-medio", "servicio-punta"]);
+
+    gestor.restaurar(&puestas).unwrap();
+    assert_eq!(prueba.permisos(), 2);
+    let estado = prueba.servicios.0.estado.lock().unwrap().clone();
+    assert!(estado.values().all(|s| *s == (AUTOMATICO, true)), "{estado:?}");
+    assert!(prueba.limpio());
+}
+
+#[test]
+fn el_archivo_reg_restaura_sin_el_programa() {
+    let prueba = Prueba::nueva("reg");
+    let registro = prueba.registro();
+    let previo = Valor { tipo: 2, ..Valor::texto(r#"con "comillas" y ñ"#) };
+    registro.escribir(SHELL, "", &previo).unwrap();
+    let nuevo = prueba.programa("explorador", "uno");
+    prueba.poner("explorador", Some(&nuevo), &opciones(&["carpetas"], false)).unwrap();
+    prueba.poner("busqueda", None, &opciones(&[], true)).unwrap();
+    prueba.poner("widgets", None, &opciones(&[], true)).unwrap();
+
+    // El archivo apunta al registro real; acá se lo lleva a la rama de la prueba.
+    let datos = fs::read(prueba.gestor().archivo_restaurar()).unwrap();
+    let letras: Vec<u16> = datos.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+    let rama = format!(r"HKEY_CURRENT_USER\{}\", prueba.rama);
+    let texto = String::from_utf16(&letras)
+        .unwrap()
+        .replace(r"HKEY_CURRENT_USER\", &rama)
+        .replace(r"HKEY_LOCAL_MACHINE\", &rama);
+    let copia = prueba.carpeta.join("copia.reg");
+    fs::write(&copia, texto.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()).unwrap();
+    let importar = Command::new("reg").arg("import").arg(&copia).output().unwrap();
+    assert!(importar.status.success());
+
+    assert_eq!(registro.leer(SHELL, "").unwrap(), Some(previo));
+    for clave in [r"Software\Classes\Directory\shell\Brickslap", EXPLORE] {
+        assert!(!registro.existe(clave).unwrap(), "{clave}");
+    }
+    let inicio = registro.leer(r"SYSTEM\CurrentControlSet\Services\WSearch", "Start").unwrap();
+    assert_eq!(inicio.unwrap().datos, AUTOMATICO.to_le_bytes());
+    let widgets = r"SOFTWARE\Policies\Microsoft\Dsh";
+    assert_eq!(registro.leer(widgets, "DisableWidgetsBoard").unwrap(), None);
+}
+
+#[test]
+fn un_archivo_roto_no_tapa_a_los_demas() {
+    let prueba = Prueba::nueva("rotos");
+    prueba.programa("explorador", "bueno");
+    let escribir = |ruta: &str, texto: &str| {
+        let ruta = prueba.carpeta.join(ruta);
+        fs::create_dir_all(ruta.parent().unwrap()).unwrap();
+        fs::write(ruta, texto).unwrap();
+    };
+    escribir("connectors/a.toml", "esto no es toml");
+    escribir("connectors/b.toml", "id='b'\npieza='explorador'\nnombre='B'\nprograma=['C:\\b.exe']");
+    escribir("connectors/c.toml", "id='c'\npieza='no-existe'\nnombre='C'\nprograma=[]");
+    escribir("parts/d.toml", "id='d'\nnombre='D'\noriginal='D'\nservicios=['rpcss']");
+    escribir("parts/e.toml", "id='e'\nnombre='E'\noriginal='E'\nprocesos=['Explorer.exe']");
+    escribir("parts/f.toml", "id='f'\nnombre='F'\noriginal='F'");
+
+    let catalogo = prueba.gestor().catalogo();
+    let piezas: Vec<_> = catalogo.piezas.iter().map(|p| p.id.as_str()).collect();
+    let conectores: Vec<_> = catalogo.conectores.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(piezas.last(), Some(&"d"), "{piezas:?}");
+    assert_eq!(conectores, ["files", "everything", "explorador-bueno"]);
+    assert_eq!(catalogo.errores.len(), 5, "{:?}", catalogo.errores);
+}
+
+#[test]
+fn rechaza_lo_que_no_es_un_reemplazo() {
+    let prueba = Prueba::nueva("rechaza");
+    let texto = prueba.carpeta.join("notas.txt");
+    let original = prueba.carpeta.join("widgets.exe");
+    fs::write(&texto, "").unwrap();
+    fs::write(&original, "").unwrap();
+    let gestor = prueba.gestor();
+    assert!(gestor.agregar_programa(&prueba.pieza("explorador"), &texto).is_err());
+    let explorer = r"C:\Windows\explorer.exe".as_ref();
+    assert!(gestor.agregar_programa(&prueba.pieza("explorador"), explorer).is_err());
+    assert!(gestor.agregar_programa(&prueba.pieza("widgets"), &original).is_err());
+    assert!(!prueba.carpeta.join("connectors").exists());
+}
