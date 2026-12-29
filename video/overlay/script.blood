@@ -1,0 +1,30 @@
+// What happens when, in seconds. The 3D scene (../scene/brickslap.blood) keeps the same times.
+namespace promo.script
+
+pub const SECONDS: f64 = 40.0
+pub const SLAP: f64 = 11.0
+pub const NAME: f64 = 13.25
+pub const APP: f64 = 15.0
+pub const CLIP: f64 = 1.5
+pub const STATS: f64 = 24.0
+pub const AGAIN: f64 = 27.0
+pub const RETURN: f64 = 28.5
+pub const FLICK: f64 = 33.0
+pub const CARD: f64 = 36.9
+
+pub struct Line { pub from: f64, pub to: f64, pub text: str, pub syllables: u64 }
+
+/// What the brick says.
+pub const LINES: [Line; 8] = [
+    Line { from: 2.75, to: 3.7, text: "Hi.", syllables: 1 }
+    Line { from: 4.1, to: 5.8, text: "This is your Windows.", syllables: 5 }
+    Line { from: 6.35, to: 7.9, text: "You didn't pick any of this.", syllables: 8 }
+    Line { from: 8.3, to: 8.95, text: "So.", syllables: 1 }
+    Line { from: 29.1, to: 30.4, text: "Changed your mind?", syllables: 3 }
+    Line { from: 30.8, to: 32.3, text: "You can put it all back.", syllables: 6 }
+    Line { from: 33.7, to: 34.8, text: "Or not.", syllables: 2 }
+    Line { from: 35.2, to: 36.6, text: "It's open source.", syllables: 4 }
+]
+
+/// When each hop touches the floor.
+pub const STEPS: [f64; 7] = [1.0, 1.5, 2.0, 2.5, 9.5, 10.0, 12.35]

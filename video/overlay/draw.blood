@@ -1,0 +1,158 @@
+// The drawing kit: easing, shapes and text, written as SVG into a byte buffer.
+namespace promo.draw
+
+pub const BLUE: str = "#3b82f6"
+pub const WHITE: str = "#f8fafc"
+pub const SLATE: str = "#94a3b8"
+
+pub const POP: motion.Spring = motion.Spring { duration: 0.42, bounce: 0.38 }
+pub const SOFT: motion.Spring = motion.Spring { duration: 0.6, bounce: 0.08 }
+
+/// Goes from 0 to 1 starting at `t = 0`, and may pass 1 on the way.
+pub fn rise(t: f64, s: motion.Spring) -> f64 {
+    if t <= 0.0 { 0.0 } else { motion.sample(s, 0.0, 0.0, 1.0, t.to_f32()).x.to_f64() }
+}
+
+pub fn clamp01(v: f64) -> f64 { std.num.clamp(v, 0.0, 1.0) }
+
+/// 0 before `from`, 1 after `to`, straight in between.
+pub fn ramp(t: f64, from: f64, to: f64) -> f64 { clamp01((t - from) / (to - from)) }
+
+pub fn smooth(u: f64) -> f64 { u * u * (3.0 - 2.0 * u) }
+
+pub fn mix(a: f64, b: f64, u: f64) -> f64 { a + (b - a) * u }
+
+/// Two decimals are enough at this size, and keep the document small.
+pub fn num(mut o: std.bytes.Bytes, v: f64) {
+    let hundredths = std.f64.round(v * 100.0).to_i64()
+    if hundredths < 0 { o.push_byte(45u8) }
+    let n = (if hundredths < 0 { -hundredths } else { hundredths }).to_u64()
+    o.push_u64(n / 100)
+    o.push_byte(46u8)
+    if n % 100 < 10 { o.push_byte(48u8) }
+    o.push_u64(n % 100)
+}
+
+pub fn open(mut o: std.bytes.Bytes, x: f64, y: f64, turn: f64, sx: f64, sy: f64) {
+    o.push_str("<g transform=\"translate(")
+    num(mut o, x)
+    o.push_byte(32u8)
+    num(mut o, y)
+    o.push_str(") rotate(")
+    num(mut o, turn)
+    o.push_str(") scale(")
+    num(mut o, sx)
+    o.push_byte(32u8)
+    num(mut o, sy)
+    o.push_str(")\">")
+}
+
+pub fn close(mut o: std.bytes.Bytes) { o.push_str("</g>") }
+
+priv fn attr(mut o: std.bytes.Bytes, name: str, v: f64) {
+    o.push_byte(32u8)
+    o.push_str(name)
+    o.push_str("=\"")
+    num(mut o, v)
+    o.push_byte(34u8)
+}
+
+priv fn paint(mut o: std.bytes.Bytes, fill: str, alpha: f64) {
+    o.push_str(" fill=\"")
+    o.push_str(fill)
+    o.push_byte(34u8)
+    attr(mut o, "fill-opacity", clamp01(alpha))
+    o.push_str("/>")
+}
+
+pub fn rect(mut o: std.bytes.Bytes, x: f64, y: f64, w: f64, h: f64, r: f64, fill: str, alpha: f64) {
+    if alpha <= 0.0 || w <= 0.0 || h <= 0.0 { return }
+    o.push_str("<rect")
+    attr(mut o, "x", x)
+    attr(mut o, "y", y)
+    attr(mut o, "width", w)
+    attr(mut o, "height", h)
+    attr(mut o, "rx", r)
+    paint(mut o, fill, alpha)
+}
+
+pub fn circle(mut o: std.bytes.Bytes, x: f64, y: f64, r: f64, fill: str, alpha: f64) {
+    if alpha <= 0.0 || r <= 0.0 { return }
+    o.push_str("<circle")
+    attr(mut o, "cx", x)
+    attr(mut o, "cy", y)
+    attr(mut o, "r", r)
+    paint(mut o, fill, alpha)
+}
+
+pub fn ring(mut o: std.bytes.Bytes, x: f64, y: f64, r: f64, width: f64, alpha: f64) {
+    if alpha <= 0.0 { return }
+    o.push_str("<circle fill=\"none\" stroke=\"#ffffff\"")
+    attr(mut o, "cx", x)
+    attr(mut o, "cy", y)
+    attr(mut o, "r", r)
+    attr(mut o, "stroke-width", width)
+    attr(mut o, "stroke-opacity", alpha)
+    o.push_str("/>")
+}
+
+priv fn glyph(c: u8, bold: bool) -> promo.type.Glyph {
+    if bold { promo.type.bold(c) } else { promo.type.regular(c) }
+}
+
+pub struct Look {
+    pub size: f64
+    pub fill: str
+    pub bold: bool = true
+    /// Extra space between letters, in thousandths of the size.
+    pub tracking: f64 = -12.0
+    pub alpha: f64 = 1.0
+}
+
+pub fn width(s: str, look: Look) -> f64 {
+    let total: f64 = 0.0
+    for i in 0..s.len() { total += glyph(s.byte(i), look.bold).advance + look.tracking }
+    total * look.size / 1000.0
+}
+
+/// `anchor`: 0 puts the left end of the text at `x`, 0.5 its middle.
+pub fn text(mut o: std.bytes.Bytes, s: str, x: f64, y: f64, anchor: f64, look: Look) {
+    if look.alpha <= 0.0 { return }
+    let k = look.size / 1000.0
+    let at = x - width(s, look) * anchor
+    for i in 0..s.len() {
+        let g = glyph(s.byte(i), look.bold)
+        if g.outline.len() > 0 {
+            o.push_str("<path transform=\"translate(")
+            num(mut o, at)
+            o.push_byte(32u8)
+            num(mut o, y)
+            o.push_str(") scale(0.")
+            // Four digits, so small text keeps its size.
+            let scale = std.f64.round(k * 10000.0).to_u64()
+            if scale < 1000 { o.push_byte(48u8) }
+            if scale < 100 { o.push_byte(48u8) }
+            o.push_u64(scale)
+            o.push_str(")\" d=\"")
+            o.push_str(g.outline)
+            o.push_byte(34u8)
+            paint(mut o, look.fill, look.alpha)
+        }
+        at += (g.advance + look.tracking) * k
+    }
+}
+
+/// Text that rises into place word by word, starting at `t = 0`, and fades out at `gone`.
+pub fn words(mut o: std.bytes.Bytes, s: str, x: f64, y: f64, anchor: f64, look: Look, t: f64, gone: f64) {
+    if t <= 0.0 || t > gone + 0.25 { return }
+    let at = x - width(s, look) * anchor
+    let fade = 1.0 - ramp(t, gone, gone + 0.22)
+    let i: f64 = 0.0
+    for word in s.split(" ") {
+        let p = rise(t - i * 0.07, SOFT)
+        let now = Look { size: look.size, fill: look.fill.clone(), bold: look.bold, tracking: look.tracking, alpha: clamp01(p) * fade }
+        text(mut o, word, at, y + (1.0 - p) * look.size * 0.55, 0.0, now)
+        at += width("${word} ", look)
+        i += 1.0
+    }
+}

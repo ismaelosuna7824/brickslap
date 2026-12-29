@@ -1,0 +1,24 @@
+// The stickers on the grey bricks. Their ground is the colour of the brick, because the GPU tracer has
+// no transparent textures.
+namespace promo.labels
+
+const PARTS: [str; 6] = ["Widgets", "Telemetry", "Windows AI", "Edge", "Game DVR", "Maps"]
+
+pub fn main() fails { std.sys.IoError, image.Error, svg.Error } {
+    provide { std.sys.Host } {
+        let folder = if std.sys.Env.arg(0) is .Some(p) { p.clone() } else { "." }
+        for i in 0..PARTS.len() {
+            let o = std.bytes.Bytes.new()
+            o.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1240\" height=\"620\">")
+            promo.draw.rect(mut o, 0.0, 0.0, 1240.0, 620.0, 0.0, "#8a8d93", 1.0)
+            let full = promo.draw.Look { size: 250.0, fill: "#ffffff" }
+            // Long names shrink to fit.
+            let size = std.num.min(250.0, 250.0 * 1130.0 / promo.draw.width(PARTS[i], full))
+            promo.draw.text(mut o, PARTS[i], 620.0, 310.0 + size * 0.34, 0.5, promo.draw.Look { size, fill: "#eef1f5" })
+            o.push_str("</svg>")
+            let s = svg.render(o.view_of(), 1240, 620)?
+            let png = image.png_encode(image.Image { w: 1240u32, h: 620u32, pixels: move s.pixels })?
+            std.sys.Fs.write("${folder}/label${i}.png", png)?
+        }
+    }
+}

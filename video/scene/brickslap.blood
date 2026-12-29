@@ -1,0 +1,598 @@
+/// Brickslap. A small angry brick knocks the bricks out of a window.
+/// Pictures only: titles, subtitles and sound are laid over the render by the `promo` package.
+/// Reads its textures from the folder in BRICKSLAP_ART.
+namespace bloodshot.brickslap
+
+const PI: f32 = std.f32.PI
+
+/// The cuts, in seconds. `promo.script` repeats the ones the sound needs.
+priv const LABELS: f32 = 6.0
+priv const FACE: f32 = 8.0
+priv const BEHIND: f32 = 9.0
+priv const SLAP: f32 = 11.0
+priv const TITLE: f32 = 12.5
+priv const APP: f32 = 15.0
+priv const CLIP: f32 = 1.5
+priv const STATS: f32 = 24.0
+priv const AGAIN: f32 = 27.0
+priv const RETURN: f32 = 28.5
+priv const FLICK: f32 = 33.0
+priv const END: f32 = 40.0
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn mix(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+priv fn ramp(t: f32, a: f32, b: f32) -> f32 { ui.clamp01((t - a) / (b - a)) }
+priv fn soft(t: f32, a: f32, b: f32) -> f32 { let u = ramp(t, a, b); u * u * u * (u * (u * 6.0 - 15.0) + 10.0) }
+priv fn out(t: f32, a: f32, b: f32) -> f32 { let u = 1.0 - ramp(t, a, b); 1.0 - u * u * u }
+/// 0, up to 1 by `b`, held, back to 0 between `c` and `d`.
+priv fn hold(t: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { out(t, a, b) * (1.0 - soft(t, c, d)) }
+/// A fixed number in [0, 1) for each pair.
+priv fn luck(i: u64, salt: f32) -> f32 {
+    let s = std.f32.sin(i.to_f32() * 127.1 + salt * 311.7) * 43758.547
+    s - std.f32.floor(s)
+}
+
+// ---- Things ----------------------------------------------------------------------------------
+
+/// A toy brick seen from the front, with a row of studs on top.
+priv fn brick(w: f32, h: f32, d: f32, round: f32, studs: u64, spread: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D.slab_segs(v(w, h, d), round, 5)
+    for i in 0..studs {
+        let x = (i.to_f32() - (studs.to_f32() - 1.0) * 0.5) * spread
+        let top = h * 0.5 + 0.15
+        m.push_tube(v(x, h * 0.5 - 0.05, 0.0), v(x, top - 0.02, 0.0), bloodshot.TubeOptions { r0: 0.19, r1: 0.19, segments: 40, cap: false })
+        m.push_tube(v(x, top - 0.02, 0.0), v(x, top, 0.0), bloodshot.TubeOptions { r0: 0.19, r1: 0.17, segments: 40, cap: true })
+    }
+    m
+}
+
+/// Courses of blocks with a hole for the window.
+priv fn wall() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for row in 0..14 {
+        let y = row.to_f32() * 0.5
+        let shift: f32 = if row % 2 == 0 { 0.0 } else { 0.8 }
+        for i in 0..16 {
+            let x0 = -12.0 + i.to_f32() * 1.6 + shift
+            let x1 = x0 + 1.6
+            let level = y >= 0.99 && y < 3.4
+            let back = luck(row * 31 + i, 3.0) * 0.02
+            if !level || x1 <= -2.2 || x0 >= 2.2 {
+                m.push_beveled_aabb(v(x0 + 0.006, y + 0.006, -2.6), v(x1 - 0.006, y + 0.494, -2.0 - back), 0.022, 2)
+            } else {
+                if x0 < -2.2 { m.push_beveled_aabb(v(x0 + 0.006, y + 0.006, -2.6), v(-2.2, y + 0.494, -2.0 - back), 0.022, 2) }
+                if x1 > 2.2 { m.push_beveled_aabb(v(2.2, y + 0.006, -2.6), v(x1 - 0.006, y + 0.494, -2.0 - back), 0.022, 2) }
+            }
+        }
+    }
+    // Plain slabs behind the blocks, so no light gets through the joints.
+    m.push_box(v(-14.0, -0.5, -2.68), v(-2.2, 8.0, -2.5), 1.0)
+    m.push_box(v(2.2, -0.5, -2.68), v(14.0, 8.0, -2.5), 1.0)
+    m.push_box(v(-2.2, -0.5, -2.68), v(2.2, 0.95, -2.5), 1.0)
+    m.push_box(v(-2.2, 3.3, -2.68), v(2.2, 8.0, -2.5), 1.0)
+    m
+}
+
+priv fn frame() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_aabb(v(-2.42, 0.80, -2.62), v(2.42, 1.0, -1.72), 0.03, 3)
+    m.push_beveled_aabb(v(-2.36, 3.24, -2.62), v(2.36, 3.46, -1.84), 0.03, 3)
+    m.push_beveled_aabb(v(-2.36, 1.0, -2.62), v(-2.12, 3.24, -1.84), 0.03, 3)
+    m.push_beveled_aabb(v(2.12, 1.0, -2.62), v(2.36, 3.24, -1.84), 0.03, 3)
+    m
+}
+
+priv fn tiles() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_box(v(-14.0, -0.6, -2.68), v(14.0, -0.03, 15.0), 1.0)
+    for row in 0..11 {
+        for i in 0..16 {
+            let x = -12.0 + i.to_f32() * 1.5
+            let z = -2.6 + row.to_f32() * 1.5
+            m.push_beveled_aabb(v(x + 0.006, -0.1, z + 0.006), v(x + 1.494, 0.0, z + 1.494), 0.012, 1)
+        }
+    }
+    m
+}
+
+priv fn smile() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let last = v(0.0, 0.0, 0.0)
+    for i in 0..13 {
+        let a = (i.to_f32() / 12.0 - 0.5) * 2.0
+        let at = v(a * 0.17, a * a * 0.085 - 0.045, 0.0)
+        m.push_mesh(bloodshot.Mesh3D.sphere(0.032, 1), bloodshot.Transform3D.at(at))
+        if i > 0 { m.push_tube(last, at, bloodshot.TubeOptions { r0: 0.032, r1: 0.032, segments: 12, cap: false }) }
+        last = at
+    }
+    m
+}
+
+priv fn mitten() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_mesh(bloodshot.Mesh3D.sphere(0.17, 3), bloodshot.Transform3D {}.scaled(0.92, 1.12, 0.72))
+    m.push_mesh(bloodshot.Mesh3D.sphere(0.075, 2), bloodshot.Transform3D.at(v(-0.15, 0.04, 0.03)).scaled(1.25, 0.9, 0.9))
+    m
+}
+
+/// Part of the app's window, `x, y, w, h` in its own pixels, 100 of them to a unit.
+priv fn cut_out(x: f32, y: f32, w: f32, h: f32, lift: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let (l, r) = ((x - 550.0) / 100.0, (x + w - 550.0) / 100.0)
+    let (b, t) = ((380.0 - y - h) / 100.0, (380.0 - y) / 100.0)
+    m.push_quad([v(l, b, lift), v(r, b, lift), v(r, t, lift), v(l, t, lift)]
+        bloodshot.UV3D { u: x / 1100.0, v: 1.0 - (y + h) / 760.0 }, bloodshot.UV3D { u: (x + w) / 1100.0, v: 1.0 - y / 760.0 })
+    m
+}
+
+// ---- Acting ----------------------------------------------------------------------------------
+
+@derive(Copy) struct Pose {
+    at: bloodshot.V3
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    roll: f32 = 0.0
+    /// 1 at rest; less is squashed, more is stretched.
+    tall: f32 = 1.0
+    anger: f32 = 0.55
+    eyes: f32 = 1.0
+    look_x: f32 = 0.0
+    look_y: f32 = 0.0
+    smile: bool = false
+    left: bloodshot.V3
+    right: bloodshot.V3
+    left_turn: f32 = 0.0
+    right_turn: f32 = 0.0
+}
+
+@derive(Copy) struct Hop { from: f32, to: f32, x: f32, z: f32, high: f32, yaw: f32 }
+
+const HOPS: [Hop; 6] = [
+    Hop { from: 0.55, to: 1.0, x: -5.4, z: 1.7, high: 0.5, yaw: 0.85 }
+    Hop { from: 1.05, to: 1.5, x: -4.0, z: 1.6, high: 0.5, yaw: 0.85 }
+    Hop { from: 1.55, to: 2.0, x: -2.7, z: 1.5, high: 0.55, yaw: 0.75 }
+    Hop { from: 2.05, to: 2.5, x: -1.6, z: 1.4, high: 0.42, yaw: 0.16 }
+    Hop { from: 9.05, to: 9.5, x: -0.9, z: 0.7, high: 0.5, yaw: 2.3 }
+    Hop { from: 9.55, to: 10.0, x: 0.0, z: 0.1, high: 0.42, yaw: 2.9 }
+]
+
+priv fn blink(t: f32) -> f32 {
+    let shut: f32 = 0.0
+    for at in [3.05f32, 5.1, 7.4, 8.35, 13.6, 28.95, 31.4, 34.9, 36.9] {
+        let u = (t - at) / 0.07
+        if u > -1.0 && u < 1.0 { shut = std.f32.max(shut, 1.0 - u * u) }
+    }
+    1.0 - shut
+}
+
+priv fn act(t: f32) -> Pose {
+    let x: f32 = -7.0
+    let z: f32 = 1.8
+    let y: f32 = 0.0
+    let yaw: f32 = 0.85
+    let tall = 1.0 + std.f32.sin(t * 5.2) * 0.008
+    for h in HOPS {
+        if t >= h.from {
+            let u = ramp(t, h.from, h.to)
+            x = mix(x, h.x, u)
+            z = mix(z, h.z, u)
+            yaw = mix(yaw, h.yaw, soft(t, h.from, h.to))
+            if u < 1.0 {
+                y = 4.0 * h.high * u * (1.0 - u)
+                tall = 1.0 + 0.16 * std.f32.sin(u * PI)
+            } else {
+                let after = t - h.to
+                if after < 0.22 { tall = 1.0 - 0.2 * std.f32.sin(after / 0.22 * PI) * (1.0 - after / 0.3) }
+            }
+        } else if t > h.from - 0.12 {
+            tall = 1.0 - 0.12 * ramp(t, h.from - 0.12, h.from)
+        }
+    }
+    let p = Pose { at: v(x, y, z), yaw, tall, left: v(0.0, 0.0, 0.0), right: v(0.0, 0.0, 0.0), eyes: blink(t) }
+
+    if t >= 10.0 && t < AGAIN {
+        // Wind up, leap, hit, and float back down while the bricks hang in the air.
+        let wind = soft(t, 10.05, 10.75)
+        let leap = ramp(t, 10.8, SLAP)
+        let fall = soft(t, SLAP + 0.15, 12.35)
+        p.tall = 1.0 - 0.2 * wind * (1.0 - ramp(t, 10.78, 10.86)) + 0.2 * leap * (1.0 - fall)
+        p.at = v(0.0, 0.75 * out(t, 10.8, SLAP) * (1.0 - fall * fall), 0.1 + 0.35 * wind - 1.35 * leap * leap + 1.5 * fall)
+        p.pitch = -0.28 * wind * (1.0 - leap) + 0.35 * leap * (1.0 - fall)
+        p.yaw = mix(2.9, 6.2832, soft(t, 11.7, 12.45))
+        let after = t - 12.35
+        if after > 0.0 && after < 0.25 { p.tall = 1.0 - 0.16 * std.f32.sin(after / 0.25 * PI) }
+        p.anger = 1.0 - 0.45 * soft(t, 12.6, 13.4)
+    }
+    if t >= AGAIN {
+        let jump = ramp(t, RETURN + 0.06, RETURN + 0.36)
+        p.at = v(0.1, 0.85 * jump * (1.0 - jump), 1.1)
+        p.yaw = 0.12 + 0.35 * hold(t, RETURN + 0.1, RETURN + 0.4, 30.2, 30.6) + 0.35 * hold(t, 32.3, 32.6, 33.9, 34.3)
+        p.tall = 1.0 + std.f32.sin(t * 5.2) * 0.008 - 0.1 * std.f32.sin(ramp(t, RETURN + 0.36, RETURN + 0.56) * PI)
+        p.look_x = 0.09 * hold(t, RETURN, RETURN + 0.12, 30.2, 30.5) + 0.09 * hold(t, 32.2, 32.4, 33.6, 33.9)
+        p.anger = 0.3 - 0.5 * hold(t, RETURN + 0.05, RETURN + 0.2, 30.0, 30.4) + 0.6 * hold(t, 32.3, 32.6, 33.5, 34.0) - 0.45 * soft(t, 34.85, 34.95)
+        p.smile = t > 34.95
+        p.roll = -0.05 * hold(t, 32.8, 33.0, 33.2, 33.7)
+    }
+    // Speaking makes it bob a little.
+    for line in [(2.75f32, 3.3f32), (4.1, 5.3), (6.4, 7.8), (8.3, 8.6), (29.1, 30.0), (30.8, 32.0), (33.7, 34.2), (35.2, 36.1)] {
+        if t > line.0 && t < line.1 { p.tall += 0.022 * std.f32.sin((t - line.0) * 38.0) }
+    }
+    if t > 2.9 && t < 9.0 { p.roll = 0.07 * std.f32.sin(ramp(t, 2.75, 3.6) * PI) - 0.06 * hold(t, 6.3, 6.6, 7.8, 8.1) }
+    if t > 4.0 && t < 6.0 { p.look_x = 0.07 * hold(t, 4.3, 4.6, 5.2, 5.5) }
+
+    // Hands rest beside the body and float. Gestures are offsets in the room, not in the body.
+    let turned = bloodshot.Transform3D {}.yaw(p.yaw)
+    let bob = std.f32.sin(t * 3.1) * 0.02
+    let lag = p.at.y * 0.35
+    let l = turned.vector(v(-0.80, 0.40 + bob, 0.12))
+    let r = turned.vector(v(0.80, 0.40 - bob, 0.12))
+    l.y -= lag
+    r.y -= lag
+
+    let wave = hold(t, 2.6, 2.85, 3.5, 3.75)
+    l = l.lerp(v(-0.86 + 0.09 * std.f32.sin(t * 17.0), 1.02, 0.25), wave)
+    p.left_turn = wave * 0.35 * std.f32.sin(t * 17.0)
+    r = r.lerp(v(1.02, 0.98, -0.30), hold(t, 3.95, 4.2, 5.4, 5.7))
+    p.right_turn = -0.9 * hold(t, 3.95, 4.2, 5.4, 5.7)
+    let shrug = hold(t, 6.3, 6.6, 8.0, 8.2)
+    l = l.lerp(v(-1.02, 0.72, 0.3), shrug)
+    r = r.lerp(v(1.02, 0.72, 0.3), shrug)
+
+    if t >= 10.0 && t < AGAIN {
+        let back = v(0.95, 1.05 + 0.15 * soft(t, 10.3, 10.8), 1.25)
+        r = r.lerp(back, soft(t, 10.05, 10.7))
+        r = r.lerp(v(0.15, 0.95, -1.55), ramp(t, 10.86, SLAP) * ramp(t, 10.86, SLAP))
+        r = r.lerp(v(-0.75, 0.75, -1.3), out(t, SLAP, SLAP + 0.5))
+        r = r.lerp(turned.vector(v(0.80, 0.42, 0.12)), soft(t, 11.7, 12.4))
+        p.right_turn = 0.9 * soft(t, 10.05, 10.7) - 1.7 * ramp(t, 10.86, SLAP) + 0.8 * soft(t, 11.7, 12.4)
+        // Dusting them off.
+        let dust = hold(t, 13.0, 13.25, 14.1, 14.4)
+        let clap = 0.13 + 0.12 * std.f32.abs(std.f32.sin(t * 13.0))
+        l = l.lerp(v(-clap, 0.2, 0.62), dust)
+        r = r.lerp(v(clap, 0.2, 0.62), dust)
+    }
+    if t >= AGAIN {
+        let startled = hold(t, RETURN + 0.02, RETURN + 0.14, 28.95, 29.25)
+        l = l.lerp(v(-0.92, 0.95, 0.2), startled)
+        r = r.lerp(v(0.92, 0.95, 0.2), startled)
+        r = r.lerp(v(0.98, 0.62, 0.35), hold(t, 30.7, 30.95, 32.0, 32.3))
+        let cock = soft(t, 32.55, 32.85)
+        r = r.lerp(v(0.35, 0.75, 0.62), cock)
+        r = r.lerp(v(1.45, 0.62, 0.05), ramp(t, 32.92, FLICK) * ramp(t, 32.92, FLICK))
+        r = r.lerp(v(1.25, 0.95, -0.1), out(t, FLICK, FLICK + 0.25))
+        r = r.lerp(turned.vector(v(0.80, 0.40 - bob, 0.12)), soft(t, 33.5, 33.9))
+        let wide = hold(t, 35.1, 35.35, 36.3, 36.7)
+        l = l.lerp(v(-0.98, 0.78, 0.35), wide)
+        r = r.lerp(v(0.98, 0.78, 0.35), wide)
+    }
+    p.left = p.at.add(l)
+    p.right = p.at.add(r)
+    p
+}
+
+// ---- Bricks in flight ------------------------------------------------------------------------
+
+/// The slap happens in slow motion: how much time has passed for the bricks.
+priv fn slow(t: f32) -> f32 {
+    let u = t - SLAP
+    if u <= 0.0 { return 0.0 }
+    if u < 0.07 { return u }
+    let v = u - 0.07
+    0.07 + v * 0.24 + std.f32.max(v - 0.9, 0.0) * 0.9
+}
+
+priv fn part_pose(i: u64, t: f32) -> bloodshot.Transform3D {
+    let col = (i % 3).to_f32() - 1.0
+    let row = (i / 3).to_f32()
+    let home = v(col * 1.405, 1.495 + row * 1.0, -2.2)
+    let s = slow(t)
+    // Fine trembling as the hand comes back.
+    let shiver = 0.004 * ramp(t, 10.2, 10.9) * (1.0 - ramp(t, SLAP, SLAP + 0.01))
+    if s <= 0.0 { return bloodshot.Transform3D.at(home.add(v(std.f32.sin(t * 90.0 + i.to_f32()) * shiver, 0.0, 0.0))) }
+    let speed = v(col * 2.3 + (luck(i, 1.0) - 0.5) * 1.6, 1.4 + row * 1.6 + luck(i, 2.0) * 1.8, -(7.0 + luck(i, 3.0) * 4.0 - std.f32.abs(col) * 1.5))
+    let axis = v(luck(i, 4.0) - 0.5, luck(i, 5.0) - 0.5, luck(i, 6.0) - 0.5)
+    let at = home.add(speed.mul(s)).add(v(0.0, -4.9 * s * s, 0.0))
+    bloodshot.Transform3D.at(at).rotated_about(axis, s * (4.0 + luck(i, 7.0) * 4.0))
+}
+
+/// Splinters thrown into the room, `q` seconds after the slap.
+priv fn chip(i: u64, q: f32) -> bloodshot.Transform3D {
+    let from = v((luck(i, 11.0) - 0.5) * 3.6, 1.2 + luck(i, 12.0) * 1.9, -1.9)
+    let speed = v((luck(i, 13.0) - 0.5) * 5.0, 0.6 + luck(i, 14.0) * 4.2, 1.5 + luck(i, 15.0) * 7.0)
+    let axis = v(luck(i, 16.0) - 0.5, luck(i, 17.0) - 0.5, 0.3)
+    let at = from.add(speed.mul(q)).add(v(0.0, -4.9 * q * q, 0.0))
+    let k = 0.35 + luck(i, 18.0) * 0.9
+    bloodshot.Transform3D.at(v(at.x, std.f32.max(at.y, 0.03), at.z)).rotated_about(axis, q * 14.0).scaled(k, k, k)
+}
+
+/// The one that comes back.
+priv fn stray(t: f32) -> bloodshot.Transform3D {
+    let rest = v(1.75, 0.49, 0.95)
+    if t < RETURN {
+        let u = t - RETURN
+        // Through the window, falling onto its mark.
+        return bloodshot.Transform3D.at(rest.add(v(2.4 * u, -7.4 * u - 4.9 * u * u, 7.4 * u))).rotated_about(v(1.0, 0.25, 0.35), u * 6.2)
+    }
+    let u = t - RETURN
+    let b = ramp(u, 0.0, 0.3)
+    let c = ramp(u, 0.3, 0.45)
+    let y = 0.75 * b * (1.0 - b) + 0.18 * c * (1.0 - c)
+    let lean = 0.16 * std.f32.sin(b * PI) - 0.05 * std.f32.sin(c * PI)
+    let still = bloodshot.Transform3D.at(rest.add(v(0.0, y, 0.0))).yaw(-0.22).rotated_about(v(0.0, 0.0, 1.0), lean)
+    let gone = t - FLICK
+    if gone <= 0.0 { return still }
+    bloodshot.Transform3D.at(rest.add(v(11.0 * gone, 3.2 * gone - 4.9 * gone * gone, -2.0 * gone))).yaw(-0.22).rotated_about(v(0.2, 0.3, -1.0), gone * 13.0)
+}
+
+// ---- Picture ---------------------------------------------------------------------------------
+
+@derive(Copy) struct Clip {
+    base: u64
+    over: u64
+    /// Camera, first and last: the pixel in the middle, distance, and how far it leans right and up.
+    x0: f32, y0: f32, d0: f32
+    x1: f32, y1: f32, d1: f32
+    lean: f32, rise: f32
+}
+
+@derive(Copy)
+pub struct Room {
+    priv part: bloodshot.MeshId
+    priv body: bloodshot.MeshId
+    priv eye: bloodshot.MeshId
+    priv brow: bloodshot.MeshId
+    priv mouth: bloodshot.MeshId
+    priv grin: bloodshot.MeshId
+    priv hand: bloodshot.MeshId
+    priv wall: bloodshot.MeshId
+    priv frame: bloodshot.MeshId
+    priv floor: bloodshot.MeshId
+    priv chip: bloodshot.MeshId
+    priv label: bloodshot.MeshId
+    priv card: bloodshot.MeshId
+    priv sun: bloodshot.MeshId
+    priv screen: bloodshot.MeshId
+    /// Three rows of the file manager page, then six of the cleanup page.
+    priv rows: [bloodshot.MeshId; 9]
+    priv head: bloodshot.MeshId
+    priv foot: bloodshot.MeshId
+    priv labels: [bloodshot.Map3D; 6]
+    priv shots: [bloodshot.Map3D; 6]
+}
+
+priv fn plastic(r: u8, g: u8, b: u8, rough: f32) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: bloodshot.V3.srgb(r, g, b), roughness: rough, clearcoat: 0.55, coat_roughness: 0.09 }
+}
+
+priv fn stand(p: Pose) -> bloodshot.Transform3D {
+    let wide = 1.0 + (1.0 - p.tall) * 0.6
+    bloodshot.Transform3D.at(p.at.add(v(0.0, 0.41 * p.tall, 0.0))).yaw(p.yaw).pitch(p.pitch).rotated_about(v(0.0, 0.0, 1.0), p.roll).scaled(wide, p.tall, wide)
+}
+
+priv fn palm(at: bloodshot.V3, turn: f32, mirror: f32) -> bloodshot.Transform3D {
+    bloodshot.Transform3D.at(at).rotated_about(v(0.0, 0.0, 1.0), turn).scaled(mirror, 1.0, 1.0)
+}
+
+/// The body when the shutter opens and closes, for the pieces that ride on it.
+@derive(Copy) struct Ride { open: bloodshot.Transform3D, close: bloodshot.Transform3D }
+
+priv fn feature(mut s: bloodshot.Scene3D, body: Ride, mesh: bloodshot.MeshId, child: bloodshot.Transform3D) {
+    let white = bloodshot.Material3D { albedo: v(0.86, 0.88, 0.92), roughness: 0.35, emission: v(0.62, 0.63, 0.65) }
+    s.moving_instance(mesh, body.open.compose(child), body.close.compose(child), white)
+}
+
+priv fn hero(r: Room, mut s: bloodshot.Scene3D, a: Pose, b: Pose) {
+    let blue = plastic(48u8, 132u8, 250u8, 0.3)
+    let body = Ride { open: stand(a), close: stand(b) }
+    s.moving_instance(r.body, body.open, body.close, blue)
+    let (lx, ly) = (a.look_x, a.look_y)
+    for side in [-1.0f32, 1.0] {
+        feature(mut s, body, r.eye, bloodshot.Transform3D.at(v(side * 0.185 + lx, -0.01 + ly, 0.335)).scaled(1.0, std.f32.max(a.eyes, 0.12), 0.35))
+        let tilt = a.anger * 0.42
+        feature(mut s, body, r.brow, bloodshot.Transform3D.at(v(side * 0.21 + lx, 0.155 + ly - a.anger * 0.02, 0.345)).rotated_about(v(0.0, 0.0, 1.0), side * tilt))
+    }
+    if a.smile { feature(mut s, body, r.grin, bloodshot.Transform3D.at(v(lx, -0.19 + ly, 0.335))) }
+    else { feature(mut s, body, r.mouth, bloodshot.Transform3D.at(v(lx, -0.2 + ly, 0.345))) }
+    s.moving_instance(r.hand, palm(a.left, a.left_turn, -1.0), palm(b.left, b.left_turn, -1.0), blue)
+    s.moving_instance(r.hand, palm(a.right, a.right_turn, 1.0), palm(b.right, b.right_turn, 1.0), blue)
+}
+
+priv fn part(r: Room, mut s: bloodshot.Scene3D, i: u64, a: bloodshot.Transform3D, b: bloodshot.Transform3D) {
+    s.moving_instance(r.part, a, b, plastic(138u8, 141u8, 147u8, 0.5))
+    let sticker = bloodshot.Transform3D.at(v(0.0, -0.01, 0.3135)).scaled(1.24, 0.62, 1.0)
+    s.moving_instance(r.label, a.compose(sticker), b.compose(sticker), bloodshot.Material3D {
+        albedo: v(1.0, 1.0, 1.0), roughness: 0.5, clearcoat: 0.55, coat_roughness: 0.09, albedo_map: r.labels[i]
+    })
+}
+
+priv fn room_camera(t: f32) -> bloodshot.Camera3D {
+    let shake = if t > SLAP && t < SLAP + 0.6 { (1.0 - (t - SLAP) / 0.6) * 0.07 } else { 0.0 }
+    let jolt = v(std.f32.sin(t * 91.0) * shake, std.f32.cos(t * 73.0) * shake, 0.0)
+    if t < LABELS {
+        let u = soft(t, -0.5, 6.4)
+        bloodshot.Camera3D.photograph(v(mix(0.7, -0.35, u), mix(1.75, 1.35, u), mix(11.2, 7.6, u)), v(mix(-0.2, -0.75, u), mix(1.75, 1.45, u), -0.6), mix(9.8, 6.4, u), 0.024, 0.042, 5.6)
+    } else if t < FACE {
+        let u = ramp(t, LABELS, FACE)
+        let x = mix(-1.75, 1.0, u)
+        bloodshot.Camera3D.photograph(v(x - 0.8, 1.72, 1.15), v(x, 2.0, -1.9), 3.12, 0.024, 0.036, 2.8)
+    } else if t < BEHIND {
+        let u = soft(t, FACE - 0.4, BEHIND)
+        bloodshot.Camera3D.photograph(v(mix(-1.05, -1.2, u), 0.62, mix(4.5, 4.05, u)), v(-1.6, 0.52, 1.4), mix(2.72, 2.25, u), 0.024, 0.05, 2.8)
+    } else if t < TITLE {
+        let u = soft(t, BEHIND, SLAP)
+        let w = out(t, SLAP, TITLE + 0.6)
+        bloodshot.Camera3D.photograph(v(mix(1.7, 1.35, u) - 0.5 * w, 0.5 + 0.1 * u + 0.35 * w, mix(5.4, 4.7, u) - 0.5 * w).add(jolt), v(0.05, mix(1.3, 1.55, u) + 0.12 * w, -2.0).add(jolt), mix(5.2, 5.4, u), 0.024, 0.030, 5.6)
+    } else if t < APP {
+        let u = soft(t, TITLE - 0.6, APP + 0.8)
+        bloodshot.Camera3D.photograph(v(0.0, mix(0.85, 1.0, u), mix(6.6, 5.9, u)), v(0.0, mix(1.55, 1.62, u), -0.6), 4.9, 0.024, 0.036, 4.0)
+    } else {
+        let u = soft(t, AGAIN - 1.0, END)
+        bloodshot.Camera3D.photograph(v(mix(2.25, 2.0, u), mix(1.12, 1.05, u), mix(6.9, 6.3, u)), v(2.0, 1.22, -0.4), mix(5.6, 5.0, u), 0.024, 0.036, 4.0)
+    }
+}
+
+priv fn draw_room(r: Room, mut s: bloodshot.Scene3D, t: f32, dt: f32) {
+    let after = t + dt
+    s.begin_shutter(room_camera(t), room_camera(after), bloodshot.Trace3D {
+        spp: 40u32, bounces: 5u32, denoise_passes: 4u32, coverage_filter: 0.6
+        environment: v(0.013, 0.015, 0.020), exposure: 1.0, firefly_limit: 8.0, filter_glossy: 0.6
+    })
+    let light = if t < AGAIN { out(t, SLAP, SLAP + 0.35) } else { 1.0 - 0.93 * soft(t, 38.9, 39.8) }
+    let dim = if t < AGAIN { 1.0 } else { 1.0 - 0.9 * soft(t, 38.9, 39.8) }
+
+    s.instance(r.wall, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: bloodshot.V3.srgb(66u8, 71u8, 84u8), roughness: 0.42, clearcoat: 0.3, coat_roughness: 0.2 })
+    s.instance(r.frame, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: bloodshot.V3.srgb(104u8, 111u8, 128u8), roughness: 0.36, clearcoat: 0.4, coat_roughness: 0.15 })
+    s.instance(r.floor, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: bloodshot.V3.srgb(36u8, 38u8, 45u8), roughness: 0.17, clearcoat: 0.6, coat_roughness: 0.06 })
+
+    if t < TITLE + 0.8 { for i in 0..6 { part(r, mut s, i, part_pose(i, t), part_pose(i, after)) } }
+    if t >= AGAIN && t < FLICK + 1.0 { part(r, mut s, 0, stray(t), stray(after)) }
+    hero(r, mut s, act(t), act(after))
+
+    if t > SLAP && t < TITLE + 1.0 {
+        for i in 0..46 {
+            s.moving_instance(r.chip, chip(i, slow(t)), chip(i, slow(after)), plastic(138u8, 141u8, 147u8, 0.5))
+        }
+    }
+
+    // Late sun outside. The camera sees this panel; the one in the opening lights the room.
+    let glow = dim * (1.0 + 0.5 * hold(t, SLAP, SLAP + 0.05, SLAP + 0.2, SLAP + 1.2))
+    s.softbox(r.card, v(0.0, 2.6, -15.0), v(34.0, 0.0, 0.0), v(0.0, 18.0, 0.0), v(1.55, 0.50, 0.10).mul(glow))
+    s.instance(r.sun, bloodshot.Transform3D.at(v(-1.2, 2.5, -14.0)), bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), emission: v(11.0, 4.6, 1.0).mul(glow) })
+    if light > 0.01 {
+        s.push_area_light(r.card, bloodshot.AreaLight {
+            position: v(0.0, 2.1, -2.72), target: v(0.0, 1.0, 3.0), width: 4.1, height: 2.1
+            flux: v(2700.0, 1400.0, 520.0).mul(light), one_sided: true, cast_shadow: false, specular_scale: 0.0
+        })
+    }
+    // A cool lamp above the camera, and a thin edge from the side.
+    let lamp = if t < SLAP { 1.0 } else { 0.8 * dim }
+    s.push_area_light(r.card, bloodshot.AreaLight { position: v(-3.2, 5.2, 6.2), target: v(-0.6, 0.8, 0.4), width: 2.6, height: 2.6, flux: v(168.0, 180.0, 205.0).mul(lamp), cast_shadow: true, specular_scale: 0.8 })
+    // Light the walls give back once the window is open.
+    if light > 0.01 {
+        s.push_area_light(r.card, bloodshot.AreaLight { position: v(2.5, 4.6, 7.5), target: v(0.2, 0.6, 0.8), width: 4.0, height: 3.0, flux: v(210.0, 140.0, 84.0).mul(light * dim), cast_shadow: true, specular_scale: 0.4 })
+    }
+    s.push_area_light(r.card, bloodshot.AreaLight { position: v(6.4, 2.6, 2.6), target: v(0.0, 0.7, 0.8), width: 0.7, height: 3.4, flux: v(40.0, 78.0, 170.0).mul(lamp), cast_shadow: true, specular_scale: if t < AGAIN { 1.0 } else { 0.15 } })
+}
+
+/// Close-ups of the app. Shots: 0 explorer, 1 files, 2 cleanup on, 3 cleanup off, 4 services, 5 update.
+const CLIPS: [Clip; 6] = [
+    Clip { base: 0, over: 1, x0: 442.0, y0: 330.0, d0: 13.0, x1: 432.0, y1: 310.0, d1: 12.2, lean: -1.1, rise: -0.5 }
+    Clip { base: 0, over: 1, x0: 442.0, y0: 470.0, d0: 13.0, x1: 432.0, y1: 500.0, d1: 12.2, lean: 1.2, rise: 0.6 }
+    Clip { base: 2, over: 3, x0: 442.0, y0: 330.0, d0: 13.0, x1: 432.0, y1: 370.0, d1: 12.2, lean: 1.2, rise: -0.5 }
+    Clip { base: 2, over: 3, x0: 458.0, y0: 400.0, d0: 14.2, x1: 442.0, y1: 420.0, d1: 13.0, lean: -1.9, rise: 0.9 }
+    Clip { base: 4, over: 4, x0: 398.0, y0: 320.0, d0: 7.4, x1: 384.0, y1: 350.0, d1: 6.7, lean: 1.3, rise: 0.7 }
+    Clip { base: 5, over: 5, x0: 40.0, y0: 640.0, d0: 4.4, x1: 26.0, y1: 672.0, d1: 3.4, lean: -0.8, rise: 0.5 }
+]
+
+/// A flat print of the app, untouched by the lights.
+priv fn ink(r: Room, k: u64) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), albedo_map: r.shots[k], print_color: v(1.0, 1.0, 1.0), print_mix: 1.0, roughness: 0.6 }
+}
+
+priv fn draw_app(r: Room, mut s: bloodshot.Scene3D, t: f32) {
+    let i = std.num.min(((t - APP) / CLIP).to_u64(), 5)
+    let q = CLIPS[i]
+    let local = t - APP - i.to_f32() * CLIP
+    let u = out(local, -0.12, CLIP * 1.25)
+    let look = v((mix(q.x0, q.x1, u) - 550.0) / 100.0, (380.0 - mix(q.y0, q.y1, u)) / 100.0, 0.0)
+    let away = mix(q.d0, q.d1, u)
+    let side = v(q.lean, q.rise, away)
+    let lens = bloodshot.Camera3D.photograph(look.add(side), look, side.length(), 0.024, 0.036, 1.0)
+    s.begin(bloodshot.Camera3D { lens_radius: 0.05, ..lens }, bloodshot.Trace3D { spp: 48u32, bounces: 3u32, environment: v(0.004, 0.006, 0.012) })
+    s.instance(r.screen, bloodshot.Transform3D {}, ink(r, q.base))
+    if q.over != q.base {
+        let first: u64 = if q.base == 0 { 0 } else { 3 }
+        let count: u64 = if q.base == 0 { 3 } else { 6 }
+        for k in 0..count {
+            // One row on each half beat, starting on the second.
+            let when = if q.base == 0 { 0.5 + k.to_f32() * 0.25 } else { 0.375 + k.to_f32() * 0.125 }
+            if local < when { continue }
+            // It lands from just above the screen.
+            let pop = 0.004 + 0.12 * (1.0 - out(local, when, when + 0.3))
+            s.instance(r.rows[first + k], bloodshot.Transform3D.at(v(0.0, 0.0, pop)), ink(r, q.over))
+        }
+        if local >= 0.5 { s.instance(if q.base == 0 { r.head } else { r.foot }, bloodshot.Transform3D {}, ink(r, q.over)) }
+    }
+}
+
+impl bloodshot.Painter for Room {
+    fn draw(r: Room, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("room", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let t = bloodshot.secs(sample.t_ns)
+            if t >= APP && t < STATS { draw_app(r, mut stage.scene3d, t) }
+            else if t >= STATS && t < AGAIN {
+                stage.scene3d.begin(room_camera(0.0), bloodshot.Trace3D { spp: 1u32, bounces: 1u32 })
+                // Black, for the figures. The tracer refuses an empty scene, so a chip waits behind the camera.
+                stage.scene3d.instance(r.chip, bloodshot.Transform3D.at(bloodshot.v3(0.0, 0.0, 60.0)), bloodshot.Material3D {})
+            } else { draw_room(r, mut stage.scene3d, t, stage.shutter_s) }
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.06, bloom_threshold: 1.6, bloom_intensity: if t >= APP && t < STATS { 0.035 } else { 0.07 }, bloom_radius_px: 30.0, star_intensity: 0.0, vignette: 0.2
+            })
+        }
+    }
+}
+
+priv fn load(mut g: bloodshot.Geometry3D, art: str, name: str) -> bloodshot.Map3D needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    g.encoded_image(std.sys.Fs.read("${art}/${name}.png")?)?
+}
+
+priv fn row(mut g: bloodshot.Geometry3D, y: f32) -> bloodshot.MeshId { g.add(cut_out(272.0, y, 804.0, 69.0, 0.0)) }
+
+priv fn film(art: str) -> bloodshot.Scene<Room> needs { std.sys.Fs } fails { bloodshot.Error, std.sys.IoError } {
+    let g = bloodshot.Geometry3D {}
+    let labels = [
+        load(mut g, art, "label0")?, load(mut g, art, "label1")?, load(mut g, art, "label2")?
+        load(mut g, art, "label3")?, load(mut g, art, "label4")?, load(mut g, art, "label5")?
+    ]
+    let shots = [
+        load(mut g, art, "explorer")?, load(mut g, art, "files")?, load(mut g, art, "cleanup-on")?
+        load(mut g, art, "cleanup-off")?, load(mut g, art, "services")?, load(mut g, art, "update")?
+    ]
+    let rows = [
+        row(mut g, 461.0), row(mut g, 531.0), row(mut g, 601.0), row(mut g, 226.0), row(mut g, 296.0)
+        row(mut g, 366.0), row(mut g, 436.0), row(mut g, 506.0), row(mut g, 576.0)
+    ]
+    let room = Room {
+        labels, shots, rows
+        part: g.add(brick(1.39, 0.98, 0.62, 0.045, 3, 0.45))
+        body: g.add(brick(1.1, 0.82, 0.66, 0.12, 2, 0.54))
+        eye: g.add(bloodshot.Mesh3D.sphere(0.072, 3))
+        brow: g.add(bloodshot.Mesh3D.slab_segs(v(0.25, 0.062, 0.05), 0.024, 4))
+        mouth: g.add(bloodshot.Mesh3D.slab_segs(v(0.27, 0.058, 0.05), 0.024, 4))
+        grin: g.add(smile())
+        hand: g.add(mitten())
+        wall: g.add(wall())
+        frame: g.add(frame())
+        floor: g.add(tiles())
+        chip: g.add(bloodshot.Mesh3D.slab_segs(v(0.12, 0.12, 0.12), 0.015, 1))
+        label: g.add(bloodshot.Mesh3D.panel())
+        card: g.add(bloodshot.Mesh3D.panel())
+        sun: g.add(bloodshot.Mesh3D.sphere(2.3, 3))
+        screen: g.add(cut_out(0.0, 0.0, 1100.0, 760.0, 0.0))
+        head: g.add(cut_out(248.0, 34.0, 852.0, 215.0, 0.004))
+        foot: g.add(cut_out(248.0, 34.0, 852.0, 186.0, 0.004))
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Room")
+    seq.seek(bloodshot.ms((END * 1000.0).to_u64()))
+    bloodshot.Scene<Room> {
+        title: "Brickslap", duration_ns: bloodshot.ms((END * 1000.0).to_u64()), rig: move room, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+        cuts: [bloodshot.ms(6000), bloodshot.ms(8000), bloodshot.ms(9000), bloodshot.ms(12500), bloodshot.ms(15000), bloodshot.ms(24000), bloodshot.ms(27000)]
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try {
+            match params.finish()? {
+                .Some(opts) => bloodshot.run_scene_cli(film(std.sys.Env.var("BRICKSLAP_ART") ?? "target/art")?, opts)
+                .None => 0u8
+            }
+        } catch {
+            bloodshot.Error { detail, .. } => { std.sys.Stdio.eprintln("Brickslap: $detail"); 1u8 }
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("Brickslap: can't read $path"); 1u8 }
+        }
+    }
+}

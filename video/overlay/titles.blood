@@ -1,0 +1,126 @@
+// Everything written on the film, as transparent frames: subtitles, titles, figures and the card.
+//
+// Writes premultiplied RGBA frames to standard output. Arguments: first frame, last frame, step.
+namespace promo.titles
+
+const W: u64 = 1920
+const H: u64 = 1080
+const FPS: u64 = 60
+
+/// The words beside each close-up of the app.
+const CLIPS: [[str; 2]; 6] = [
+    ["swap File", "Explorer"]
+    ["take back", "Win + E"]
+    ["mute the", "telemetry"]
+    ["all of it,", "one click"]
+    ["hunt down", "services"]
+    ["updates", "itself"]
+]
+
+priv fn begin(mut o: std.bytes.Bytes) {
+    o.clear()
+    o.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1920\" height=\"1080\"><defs>")
+    o.push_str("<linearGradient id=\"blue\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#7cb8ff\"/><stop offset=\"1\" stop-color=\"#2563eb\"/></linearGradient>")
+    o.push_str("<linearGradient id=\"side\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\"><stop offset=\"0\" stop-color=\"#04060b\" stop-opacity=\"1\"/><stop offset=\"0.94\" stop-color=\"#04060b\" stop-opacity=\"1\"/><stop offset=\"1\" stop-color=\"#04060b\" stop-opacity=\"0\"/></linearGradient>")
+    o.push_str("<linearGradient id=\"foot\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#04060b\" stop-opacity=\"0\"/><stop offset=\"1\" stop-color=\"#04060b\" stop-opacity=\"0.8\"/></linearGradient></defs>")
+}
+
+priv fn subtitles(mut o: std.bytes.Bytes, t: f64) {
+    for line in promo.script.LINES {
+        let shown = promo.draw.ramp(t, line.from, line.from + 0.1) * (1.0 - promo.draw.ramp(t, line.to - 0.18, line.to))
+        if shown <= 0.0 { continue }
+        promo.draw.rect(mut o, 0.0, 880.0, 1920.0, 200.0, 0.0, "url(#foot)", shown)
+        promo.draw.text(mut o, line.text, 960.0, 1000.0, 0.5, promo.draw.Look { size: 50.0, fill: promo.draw.WHITE, bold: false, tracking: 0.0, alpha: shown })
+    }
+}
+
+/// The name, one letter after another, over the room.
+priv fn name(mut o: std.bytes.Bytes, t: f64) {
+    let u = t - promo.script.NAME
+    if u <= 0.0 || t >= promo.script.APP { return }
+    promo.draw.rect(mut o, 0.0, 0.0, 1920.0, 1080.0, 0.0, "#04060b", 0.82 * promo.draw.ramp(u, 0.0, 0.2))
+    let look = promo.draw.Look { size: 372.0, fill: promo.draw.WHITE, tracking: -26.0 }
+    let word = "Brickslap"
+    let x = 960.0 - promo.draw.width(word, look) / 2.0
+    for i in 0..word.len() {
+        let letter = word[i..i + 1].clone()
+        let w = promo.draw.width(letter, look)
+        let p = promo.draw.rise(u - i.to_f64() * 0.04, promo.draw.POP)
+        if p > 0.02 {
+            promo.draw.open(mut o, x + w / 2.0, 520.0, (1.0 - p) * -20.0, p, p)
+            promo.draw.text(mut o, letter, 0.0, 130.0, 0.5, look)
+            promo.draw.close(mut o)
+        }
+        x += w
+    }
+    promo.draw.words(mut o, "Slap the bloat out of Windows.", 960.0, 790.0, 0.5, promo.draw.Look { size: 68.0, fill: promo.draw.WHITE, bold: false, tracking: -6.0 }, u - 0.5, 9.0)
+}
+
+priv fn clips(mut o: std.bytes.Bytes, t: f64) {
+    if t < promo.script.APP || t >= promo.script.STATS { return }
+    let i = ((t - promo.script.APP) / promo.script.CLIP).to_u64()
+    let local = t - promo.script.APP - i.to_f64() * promo.script.CLIP
+    promo.draw.rect(mut o, 0.0, 0.0, 760.0, 1080.0, 0.0, "url(#side)", 1.0)
+    let look = promo.draw.Look { size: 112.0, fill: promo.draw.WHITE, tracking: -24.0 }
+    for k in 0..2 {
+        let p = promo.draw.rise(local + 0.05 - k.to_f64() * 0.05, promo.draw.SOFT)
+        promo.draw.text(mut o, CLIPS[i][k], 96.0 - (1.0 - p) * 70.0, 530.0 + k.to_f64() * 112.0, 0.0, promo.draw.Look { alpha: promo.draw.clamp01(p), size: look.size, fill: promo.draw.WHITE, tracking: look.tracking })
+    }
+}
+
+/// Two figures on black, each on its own bar.
+priv fn stats(mut o: std.bytes.Bytes, t: f64) {
+    let u = t - promo.script.STATS
+    if u < 0.0 || t >= promo.script.AGAIN { return }
+    promo.draw.rect(mut o, 0.0, 0.0, 1920.0, 1080.0, 0.0, "#04060b", 1.0)
+    let second = u >= 1.5
+    let local = if second { u - 1.5 } else { u }
+    let p = promo.draw.rise(local + 0.04, promo.draw.POP)
+    promo.draw.open(mut o, 960.0, 500.0, 0.0, 0.7 + 0.3 * p, 0.7 + 0.3 * p)
+    promo.draw.text(mut o, if second { "Zero" } else { "11 MB" }, 0.0, 150.0, 0.5, promo.draw.Look { size: 470.0, fill: "url(#blue)", tracking: -30.0 })
+    promo.draw.close(mut o)
+    promo.draw.words(mut o, if second { "things left running." } else { "That's the whole app." }, 960.0, 800.0, 0.5, promo.draw.Look { size: 70.0, fill: promo.draw.WHITE, bold: false, tracking: -6.0 }, local - 0.15, 9.0)
+}
+
+priv fn card(mut o: std.bytes.Bytes, t: f64) {
+    let u = t - promo.script.CARD
+    if u <= 0.0 { return }
+    let gone = 2.35
+    promo.draw.words(mut o, "Brickslap", 1062.0, 430.0, 0.0, promo.draw.Look { size: 168.0, fill: promo.draw.WHITE, tracking: -24.0 }, u, gone)
+    promo.draw.words(mut o, "github.com/ismaelosuna7824/brickslap", 1066.0, 512.0, 0.0, promo.draw.Look { size: 42.0, fill: promo.draw.WHITE, tracking: -4.0 }, u - 0.2, gone - 0.2)
+    promo.draw.words(mut o, "Free and open source. Windows 10 and 11.", 1066.0, 572.0, 0.0, promo.draw.Look { size: 36.0, fill: "#cbd5e1", bold: false, tracking: 0.0 }, u - 0.4, gone - 0.4)
+    promo.draw.rect(mut o, 0.0, 0.0, 1920.0, 1080.0, 0.0, "#000000", promo.draw.ramp(t, 39.2, 39.9))
+}
+
+priv fn argument(i: u64, otherwise: u64) -> u64 needs { std.sys.Env } {
+    if std.sys.Env.arg(i) is .Some(v) { std.num.parse_u64(v) ?? otherwise } else { otherwise }
+}
+
+pub fn main() fails { std.sys.IoError, svg.Error } {
+    provide { std.sys.Host } {
+        let c = svg.canvas_try_new(W, H)?
+        let ctx = svg.svg_context_new()
+        let doc = std.bytes.Bytes.new()
+        let last = argument(1, (promo.script.SECONDS * FPS.to_f64()).to_u64() - 1)
+        let step = argument(2, 1)
+        let frame = argument(0, 0)
+        while frame <= last {
+            let t = frame.to_f64() / FPS.to_f64()
+            begin(mut doc)
+            let flash = t - promo.script.SLAP
+            if flash >= 0.0 && flash < 0.2 { promo.draw.rect(mut doc, 0.0, 0.0, 1920.0, 1080.0, 0.0, "#fff3dc", 0.75 * (1.0 - flash / 0.2)) }
+            name(mut doc, t)
+            clips(mut doc, t)
+            stats(mut doc, t)
+            card(mut doc, t)
+            subtitles(mut doc, t)
+            promo.draw.rect(mut doc, 0.0, 0.0, 1920.0, 1080.0, 0.0, "#000000", 1.0 - promo.draw.ramp(t, 0.0, 0.5))
+            doc.push_str("</svg>")
+            let vp = svg.probe_svg_viewport(doc.view_of(), W, H)?
+            svg.canvas_clear(mut c, 0u32)
+            svg.render_svg_into(doc.view_of(), vp, 0u32, false, mut c, mut ctx)
+            std.sys.Stdio.write_out(c.pixels.view_of())?
+            frame += step
+        }
+    }
+}

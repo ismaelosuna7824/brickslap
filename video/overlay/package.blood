@@ -1,0 +1,12 @@
+Package {
+    name: "promo"
+    entry: "promo.titles.main"
+    deps: [
+        Dep { name: "svg", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "audio", source: .Blood }
+        Dep { name: "audio.sfx", source: .Blood }
+    ]
+    caps: [.Fs, .Stdio, .Env]
+}

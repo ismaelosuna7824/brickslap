@@ -1,0 +1,118 @@
+// The soundtrack, synthesised. Every hit takes its time from `promo.script`.
+//
+// Writes `sound.wav` to the working folder, or to the path given.
+namespace promo.sound
+
+priv fn ns(s: f64) -> u64 { (s * 1_000_000_000.0).to_u64() }
+
+/// Eight beats of bass in A minor, twice.
+const BASS: [f64; 16] = [55.0, 55.0, 82.41, 55.0, 43.65, 43.65, 65.41, 43.65, 65.41, 65.41, 98.0, 65.41, 49.0, 49.0, 73.42, 98.0]
+const LEAD: [f64; 8] = [440.0, 523.25, 659.25, 523.25, 587.33, 659.25, 783.99, 659.25]
+const DAWN: [f64; 5] = [130.81, 196.0, 261.63, 329.63, 392.0]
+const REST: [f64; 5] = [130.81, 261.63, 329.63, 392.0, 523.25]
+/// How the brick's voice moves over a sentence, in Hz.
+const VOICE: [f64; 8] = [196.0, 233.08, 207.65, 220.0, 246.94, 207.65, 185.0, 174.61]
+
+/// A block of plastic meeting the floor.
+priv fn thud(mut tr: audio.sfx.Track, at: f64, pan: f32, weight: f64) {
+    tr.sub_lock(ns(at), 104.0, 50.0, 170.0, 0.34 * weight)
+    tr.strike(ns(at), .Wood, 226.0, 75.0, 0.8, pan, 0.30 * weight)
+    tr.strike(ns(at), .Felt, 150.0, 70.0, 0.6, pan, 0.24 * weight)
+}
+
+/// Grumpy little syllables, evenly spread, ending low.
+priv fn speak(mut tr: audio.sfx.Track, line: promo.script.Line) {
+    for i in 0..line.syllables {
+        let at = line.from + 0.02 + i.to_f64() * 0.145
+        let last = i + 1 == line.syllables
+        let pitch = if last { 172.0 } else { VOICE[i % 8] }
+        let end = if last { pitch * 0.72 } else { pitch * 1.1 }
+        let long = if last { 190.0 } else { 108.0 }
+        tr.glide_tone(ns(at), long, pitch, end, 0.0, 0.0, 0.13)
+        tr.glide_tone(ns(at), long * 0.9, pitch * 3.0, end * 3.4, 0.0, 0.0, 0.04)
+        tr.glide_tone(ns(at), long * 0.8, pitch * 5.0, end * 4.2, 0.0, 0.0, 0.02)
+        tr.brush(ns(at), 26.0, 2600.0, 0.0, 0.1)
+    }
+}
+
+priv fn groove(mut tr: audio.sfx.Track, from: f64, to: f64) {
+    let step: u64 = 0
+    while from + step.to_f64() * 0.25 < to - 0.01 {
+        let t = from + step.to_f64() * 0.25
+        if step % 2 == 0 {
+            let beat = step / 2
+            tr.sub_lock(ns(t), 124.0, 46.0, 220.0, 0.46)
+            tr.glide_tone(ns(t), 240.0, BASS[beat % 16] * 2.0, BASS[beat % 16] * 2.0, 0.0, 0.0, 0.13)
+            if beat % 2 == 1 {
+                tr.brush(ns(t), 150.0, 1800.0, 0.0, 0.62)
+                tr.strike(ns(t), .Wood, 410.0, 70.0, 0.8, 0.05, 0.2)
+            }
+        } else {
+            tr.brush(ns(t), 46.0, 8200.0, 0.22, 0.30)
+            tr.glide_tone(ns(t), 120.0, BASS[(step / 2) % 16] * 4.0, BASS[(step / 2) % 16] * 4.0, 0.0, 0.0, 0.06)
+        }
+        tr.brush(ns(t + 0.125), 24.0, 9000.0, -0.25, 0.13)
+        tr.strike(ns(t), .Wood, LEAD[step % 8], 140.0, 0.5, if step % 2 == 0 { -0.3 } else { 0.3 }, 0.07)
+        step += 1
+    }
+}
+
+pub fn main() fails { std.sys.IoError, audio.Error } {
+    provide { std.sys.Host } {
+        let tr = audio.sfx.Track.new(ns(promo.script.SECONDS), audio.SR)
+        // The dark room hums; the sunny one glows.
+        tr.chime(ns(0.2), 55.0, 10500.0, 0.4, 0.0, 0.05)
+        for i in 0..3 { tr.chime(ns(promo.script.AGAIN + 0.1), DAWN[i], 11000.0, 0.4, (i.to_f64() * 0.3 - 0.3).to_f32(), 0.022) }
+        for i in 0..7 { thud(mut tr, promo.script.STEPS[i], (std.num.min(i, 3).to_f64() * 0.2 - 0.6).to_f32(), if i == 6 { 1.2 } else { 0.8 }) }
+        for line in promo.script.LINES { speak(mut tr, line) }
+        // Hands: the wave, the pointing, the shrug.
+        for at in [2.6f64, 3.95, 6.3] { tr.whoosh(ns(at), 170.0, 500.0, 1100.0, -0.3, 0.0, .Bed) }
+
+        // Winding up.
+        for i in 0..8 { tr.strike(ns(10.1 + i.to_f64() * 0.085), .Wood, 220.0 + i.to_f64() * 42.0, 45.0, 0.7, 0.3, 0.07 + i.to_f64() * 0.02) }
+        tr.add_anticipation_riser(promo.script.SLAP, 0.34, -9.0)
+        tr.add_cinema_impact(promo.script.SLAP, 1.0, -1.5)
+        tr.add_cinema_impact(promo.script.SLAP + 0.012, 0.72, -3.0)
+        tr.brush(ns(promo.script.SLAP), 260.0, 1700.0, 0.0, 3.4)
+        tr.brush(ns(promo.script.SLAP), 100.0, 4800.0, 0.0, 2.6)
+        for i in 0..22 {
+            let at = promo.script.SLAP + 0.1 + i.to_f64() * 0.062
+            tr.strike(ns(at), .Wood, 300.0 + ((i * 7) % 11).to_f64() * 92.0, 60.0, 0.8, (((i * 5) % 9).to_f64() * 0.2 - 0.8).to_f32(), 0.14 - i.to_f64() * 0.005)
+        }
+        // The light comes in.
+        for i in 0..5 { tr.chime(ns(promo.script.SLAP + 0.12 + i.to_f64() * 0.05), DAWN[i], 2600.0, 0.06, (i.to_f64() * 0.2 - 0.4).to_f32(), 0.12) }
+        // Dusting its hands.
+        for i in 0..5 { tr.brush(ns(13.05 + i.to_f64() * 0.2417), 60.0, 2400.0, 0.0, 0.5) }
+        for i in 0..9 { tr.cascade_tick(ns(promo.script.NAME + i.to_f64() * 0.04), i, (i.to_f64() * 0.1 - 0.4).to_f32(), .Accent) }
+        tr.whoosh(ns(14.6), 400.0, 500.0, 4200.0, 0.0, 0.0, .Hero)
+
+        groove(mut tr, promo.script.APP, promo.script.AGAIN - 0.25)
+        for i in 0..6 { tr.tab_switch(ns(promo.script.APP + i.to_f64() * promo.script.CLIP), 0.0, 0.7) }
+        tr.verify_chime(ns(15.5), .Accent)
+        for i in 0..3 { tr.cascade_tick(ns(17.0 + i.to_f64() * 0.25), i + 3, 0.4, .Hero) }
+        for i in 0..6 {
+            tr.cascade_tick(ns(18.375 + i.to_f64() * 0.125), 8 - i, 0.4, .Hero)
+            tr.cascade_tick(ns(19.875 + i.to_f64() * 0.125), 8 - i, 0.2, .Hero)
+        }
+        tr.mouse_click(ns(23.0), 0.3, 0.9)
+        tr.verify_chime(ns(23.1), .Accent)
+        for at in [promo.script.STATS, promo.script.STATS + 1.5] { tr.add_cinema_impact(at, 1.1, -7.0) }
+
+        // The one that comes back, and leaves again.
+        tr.whoosh(ns(28.1), 400.0, 2600.0, 500.0, -0.3, 0.35, .Hero)
+        thud(mut tr, promo.script.RETURN, 0.35, 1.5)
+        thud(mut tr, promo.script.RETURN + 0.3, 0.35, 0.5)
+        tr.glide_tone(ns(promo.script.RETURN + 0.07), 130.0, 330.0, 560.0, 0.0, 0.0, 0.2)
+        thud(mut tr, promo.script.RETURN + 0.37, -0.1, 0.4)
+        tr.whoosh(ns(32.55), 260.0, 900.0, 400.0, 0.0, 0.1, .Tactile)
+        tr.add_cinema_impact(promo.script.FLICK, 1.35, -7.0)
+        tr.brush(ns(promo.script.FLICK), 150.0, 2100.0, 0.25, 2.0)
+        tr.whoosh(ns(promo.script.FLICK + 0.03), 520.0, 1800.0, 500.0, 0.3, 1.0, .Accent)
+        for i in 0..5 { tr.strike(ns(33.75 + i.to_f64() * 0.13), .Wood, 340.0 - i.to_f64() * 26.0, 60.0, 0.8, 0.9, 0.08 - i.to_f64() * 0.013) }
+        for i in 0..5 { tr.chime(ns(promo.script.CARD + i.to_f64() * 0.06), REST[i], 2800.0, 0.05, (i.to_f64() * 0.16 - 0.32).to_f32(), 0.13) }
+
+        tr.add_early_reflections(0.16)
+        let wav = audio.encode_wav_i16(tr.master_clean(-15.0, -1.2))?
+        std.sys.Fs.write(if std.sys.Env.arg(0) is .Some(p) { p.clone() } else { "sound.wav" }, wav)?
+    }
+}

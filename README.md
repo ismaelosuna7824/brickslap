@@ -8,6 +8,7 @@
 ## What it does
 
 - **Replace File Explorer.** Pick the app that opens your folders, answers <kbd>Win</kbd> + <kbd>E</kbd> and sits on the taskbar. [Files](https://files.community) is built in; any other `.exe` works too.
+- **Replace just the taskbar** and keep the Windows desktop. [Smooth](https://github.com/fursonek/smooth) is built in.
 - **Replace Windows Search** with [Everything](https://www.voidtools.com), and turn off the indexer.
 - **Replace the whole desktop** with an alternative shell. If that app goes missing, Windows falls back to `explorer.exe`.
 - **Clean up.** Turn off Widgets, telemetry, background Edge, Windows AI, game recording and offline maps with one permission prompt.
@@ -21,7 +22,7 @@ Brickslap saves how things were before it changes them. **Back to Windows** rest
 
 It also keeps a `restore.reg` file in `%LOCALAPPDATA%\Brickslap`. Open it to go back to Windows without Brickslap, then restart. It doesn't restore the pinned taskbar icon.
 
-Nothing of Brickslap runs in the background. Your changes stay when you close it, **and when you uninstall it**, so go back to Windows first if you want them undone.
+The app is one 11 MB file, and nothing of it runs in the background. Your changes stay when you close it, **and when you uninstall it**, so go back to Windows first if you want them undone.
 
 ## Install
 
