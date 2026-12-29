@@ -9,13 +9,15 @@ fn salida(nombre: &str) -> PathBuf {
     std::env::temp_dir().join(format!("brickslap-trigger-{}-{nombre}.txt", std::process::id()))
 }
 
-fn esperar(ruta: &PathBuf) -> String {
+fn esperar(ruta: &PathBuf, esperado: &str) -> String {
     let limite = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Ok(texto) = fs::read_to_string(ruta) {
+        if let Ok(texto) = fs::read_to_string(ruta)
+            && texto.trim() == esperado
+        {
             return texto;
         }
-        assert!(Instant::now() < limite, "no apareció {}", ruta.display());
+        assert!(Instant::now() < limite, "no apareció {} con {esperado}", ruta.display());
         std::thread::sleep(Duration::from_millis(25));
     }
 }
@@ -33,7 +35,7 @@ fn abre_el_reemplazo_con_los_argumentos_del_original() {
     let mut args = vec![cmd, original.to_owned()];
     args.extend(comando(&salida, "reemplazo"));
     assert_eq!(cumplir(&args), 0);
-    assert_eq!(esperar(&salida).trim(), "reemplazo");
+    assert_eq!(esperar(&salida, "reemplazo").trim(), "reemplazo");
     let _ = fs::remove_file(&salida);
 }
 
@@ -46,6 +48,6 @@ fn si_falta_el_reemplazo_abre_el_original() {
     let mut args = vec![falta.display().to_string(), cmd];
     args.extend(comando(&salida, "original"));
     assert_eq!(cumplir(&args), 0);
-    assert_eq!(esperar(&salida).trim(), "original");
+    assert_eq!(esperar(&salida, "original").trim(), "original");
     let _ = fs::remove_file(&salida);
 }
