@@ -1,0 +1,13 @@
+id = "explorerpp"
+pieza = "explorador"
+nombre = "Explorer++"
+descripcion = "A lightweight, fast file manager. Free and open source."
+sitio = "https://explorerplusplus.com"
+winget = "derceg.Explorer++"
+programa = [
+    '%LOCALAPPDATA%\Microsoft\WinGet\Links\Explorer++.exe',
+    '%ProgramFiles%\Explorer++\Explorer++.exe',
+    '%ProgramFiles(x86)%\Explorer++\Explorer++.exe',
+]
+abrir_carpeta = ["{ruta}"]
+procesos = ["Explorer++.exe"]

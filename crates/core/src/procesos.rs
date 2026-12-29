@@ -12,7 +12,7 @@ use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, Term
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, PostMessageW, SW_SHOWNORMAL, WM_CLOSE,
+    FindWindowExW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SW_SHOWNORMAL, WM_CLOSE,
 };
 
 /// Sin estos no hay sesión, escritorio o protección, así que ninguna pieza puede cerrarlos.
@@ -85,6 +85,33 @@ pub(crate) fn abrir(programa: &Path, argumentos: &str) -> io::Result<()> {
         )
     };
     if resultado as isize > 32 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Si alguna barra de Explorer (la principal o la de otro monitor) sigue visible. Las ventanas de
+/// otros programas, como Smooth, usan la misma clase y no cuentan.
+pub fn barra_visible() -> io::Result<bool> {
+    let exploradores: Vec<u32> =
+        listar()?.into_iter().filter(|p| p.es("explorer.exe")).map(|p| p.pid).collect();
+    if exploradores.is_empty() {
+        return Ok(false);
+    }
+    for clase in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+        let clase = ancho(clase);
+        let mut anterior = null_mut();
+        loop {
+            let ventana = unsafe { FindWindowExW(null_mut(), anterior, clase.as_ptr(), null()) };
+            if ventana.is_null() {
+                break;
+            }
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(ventana, &mut pid) };
+            if exploradores.contains(&pid) && unsafe { IsWindowVisible(ventana) } != 0 {
+                return Ok(true);
+            }
+            anterior = ventana;
+        }
+    }
+    Ok(false)
 }
 
 /// Le avisa a la barra de tareas que cambió su lista de íconos fijados.

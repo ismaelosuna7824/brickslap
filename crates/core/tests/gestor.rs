@@ -19,6 +19,8 @@ const COMANDO: &str = r"Software\Classes\Directory\shell\Brickslap\command";
 const EXPLORADOR: &str = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
 const BARRA: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const APROBADO_RUN: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const AUTOMATICO: u32 = 2;
 const DESHABILITADO: u32 = 4;
 
@@ -30,6 +32,10 @@ struct Servicios {
     ajustes: Mutex<BTreeMap<String, u32>>,
     /// .exe → valor de Debugger.
     ifeo: Mutex<BTreeMap<String, String>>,
+    /// Nombre de tarea → activa.
+    tareas: Mutex<BTreeMap<String, bool>>,
+    barra_visible: AtomicBool,
+    trigger_presente: AtomicBool,
     permisos: AtomicUsize,
     abiertos: Mutex<Vec<String>>,
     despedidos: Mutex<Vec<String>>,
@@ -74,6 +80,18 @@ impl Control for Falsos {
         Ok(self.0.ifeo.lock().unwrap().get(exe).cloned())
     }
 
+    fn consultar_tarea(&self, nombre: &str) -> io::Result<Option<bool>> {
+        Ok(self.0.tareas.lock().unwrap().get(nombre).copied())
+    }
+
+    fn barra_visible(&self) -> io::Result<bool> {
+        Ok(self.0.barra_visible.load(Ordering::Relaxed))
+    }
+
+    fn trigger_presente(&self) -> bool {
+        self.0.trigger_presente.load(Ordering::Relaxed)
+    }
+
     fn dependientes(&self, nombre: &str) -> io::Result<Vec<String>> {
         let todos =
             [("Base", vec!["Medio", "Punta"]), ("Medio", vec!["Punta"]), ("Red", vec!["mpssvc"])];
@@ -116,6 +134,19 @@ impl Control for Falsos {
                         }
                     }
                 }
+                Orden::Tarea { nombre, antes, despues } => {
+                    let mut tareas = self.0.tareas.lock().unwrap();
+                    if tareas.get(&nombre).copied() != Some(antes) {
+                        return Err(io::Error::other("otra cosa cambió la tarea"));
+                    }
+                    tareas.insert(nombre, despues);
+                }
+                Orden::DevolverTarea(a) => {
+                    let mut tareas = self.0.tareas.lock().unwrap();
+                    if tareas.get(&a.nombre).copied() == Some(a.despues) {
+                        tareas.insert(a.nombre, a.antes);
+                    }
+                }
             }
         }
         Ok(())
@@ -135,6 +166,7 @@ impl Prueba {
         fs::create_dir_all(&carpeta).unwrap();
         let servicios = Falsos::default();
         servicios.0.estado.lock().unwrap().insert("WSearch".into(), (AUTOMATICO, true));
+        servicios.0.trigger_presente.store(true, Ordering::Relaxed);
         Self { rama: format!(r"Software\{unico}"), carpeta, servicios }
     }
 
@@ -145,6 +177,7 @@ impl Prueba {
     fn gestor(&self) -> Gestor {
         let sistema = Box::new(self.servicios.clone());
         Gestor::nuevo(self.registro(), sistema, self.carpeta.clone(), self.carpeta.join("fijados"))
+            .con_inicio(self.carpeta.join("inicio"))
     }
 
     fn pieza(&self, id: &str) -> Pieza {
@@ -705,7 +738,19 @@ fn un_archivo_roto_no_tapa_a_los_demas() {
     let piezas: Vec<_> = catalogo.piezas.iter().map(|p| p.id.as_str()).collect();
     let conectores: Vec<_> = catalogo.conectores.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(piezas.last(), Some(&"d"), "{piezas:?}");
-    assert_eq!(conectores, ["files", "everything", "smooth", "argus", "explorador-bueno"]);
+    assert_eq!(
+        conectores,
+        [
+            "files",
+            "everything",
+            "smooth",
+            "argus",
+            "procexp",
+            "cairo",
+            "explorerpp",
+            "explorador-bueno"
+        ]
+    );
     assert_eq!(catalogo.errores.len(), 5, "{:?}", catalogo.errores);
 }
 
@@ -722,4 +767,257 @@ fn rechaza_lo_que_no_es_un_reemplazo() {
     assert!(gestor.agregar_programa(&prueba.pieza("explorador"), explorer).is_err());
     assert!(gestor.agregar_programa(&prueba.pieza("widgets"), &original).is_err());
     assert!(!prueba.carpeta.join("connectors").exists());
+}
+
+#[test]
+fn avisa_si_la_barra_de_windows_sigue_visible() {
+    let prueba = Prueba::nueva("barra-visible");
+    let smooth = prueba.programa("barra", "Smooth");
+    let barra = opciones(&["barra"], false);
+    prueba.poner("barra", Some(&smooth), &barra).unwrap();
+    assert_eq!(prueba.problema("barra"), None);
+
+    prueba.servicios.0.barra_visible.store(true, Ordering::Relaxed);
+    let aviso = prueba.problema("barra").unwrap();
+    assert!(aviso.contains("taskbar is still showing"), "{aviso}");
+    assert!(aviso.contains("Smooth"), "{aviso}");
+
+    prueba.servicios.0.barra_visible.store(false, Ordering::Relaxed);
+    assert_eq!(prueba.problema("barra"), None);
+    prueba.sacar("barra").unwrap();
+    assert!(prueba.limpio());
+}
+
+#[test]
+fn avisa_si_falta_el_lanzador_y_reparar_lo_repone() {
+    let prueba = Prueba::nueva("trigger");
+    let argus = prueba.programa("taskmgr", "Argus");
+    let reemplazar = opciones(&["reemplazar"], false);
+    prueba.servicios.0.trigger_presente.store(false, Ordering::Relaxed);
+    prueba.poner("taskmgr", Some(&argus), &reemplazar).unwrap();
+    assert!(prueba.problema("taskmgr").unwrap().contains("trigger file is missing"));
+
+    let permisos = prueba.permisos();
+    prueba.poner("taskmgr", Some(&argus), &reemplazar).unwrap();
+    assert_eq!(prueba.permisos(), permisos + 1, "reparar pide permiso para copiar el lanzador");
+    assert!(prueba.servicios.0.ifeo.lock().unwrap()["taskmgr.exe"].contains("Argus.exe"));
+
+    prueba.servicios.0.trigger_presente.store(true, Ordering::Relaxed);
+    assert_eq!(prueba.problema("taskmgr"), None);
+    prueba.sacar("taskmgr").unwrap();
+    assert!(prueba.limpio());
+}
+
+#[test]
+fn apaga_las_tareas_de_telemetria_y_las_vuelve_a_encender() {
+    let prueba = Prueba::nueva("tareas");
+    let telemetria = prueba.pieza("telemetria");
+    assert!(telemetria.tareas.len() >= 4);
+    prueba.servicios.0.estado.lock().unwrap().insert("DiagTrack".into(), (AUTOMATICO, true));
+    let existentes = &telemetria.tareas[..2];
+    for tarea in existentes {
+        prueba.servicios.0.tareas.lock().unwrap().insert(tarea.clone(), true);
+    }
+
+    prueba.poner("telemetria", None, &opciones(&[], true)).unwrap();
+    assert_eq!(prueba.permisos(), 1);
+    for tarea in existentes {
+        assert!(!prueba.servicios.0.tareas.lock().unwrap()[tarea]);
+    }
+    assert_eq!(prueba.problema("telemetria"), None);
+
+    let una = existentes[0].clone();
+    prueba.servicios.0.tareas.lock().unwrap().insert(una.clone(), true);
+    assert!(prueba.problema("telemetria").unwrap().contains("task back on"));
+    prueba.poner("telemetria", None, &opciones(&[], true)).unwrap();
+    assert!(!prueba.servicios.0.tareas.lock().unwrap()[&una]);
+
+    prueba.sacar("telemetria").unwrap();
+    for tarea in existentes {
+        assert!(prueba.servicios.0.tareas.lock().unwrap()[tarea]);
+    }
+    assert_eq!(prueba.wsearch(), (AUTOMATICO, true));
+    assert!(prueba.limpio());
+}
+
+#[test]
+fn la_vista_previa_muestra_lo_que_se_toca_sin_tocarlo() {
+    let prueba = Prueba::nueva("previa");
+    let gestor = prueba.gestor();
+    prueba.servicios.0.tareas.lock().unwrap().insert(r"\Tareas\Una".into(), true);
+    prueba.servicios.0.estado.lock().unwrap().insert("WSearch".into(), (AUTOMATICO, true));
+
+    let anuncios =
+        Pedido { pieza: prueba.pieza("anuncios"), conector: None, opciones: opciones(&[], true) };
+    let previa = gestor.vista_previa(&[anuncios]).unwrap();
+    assert!(previa.pide_permiso);
+    assert!(
+        previa.cambios.iter().any(|c| c.contains(
+            r"HKCU\Software\Policies\Microsoft\Windows\Explorer\DisableSearchBoxSuggestions = 1"
+        )),
+        "{:?}",
+        previa.cambios
+    );
+    assert!(
+        previa.cambios.iter().any(|c| c.contains(
+            r"Policy    HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent\DisableWindowsConsumerFeatures = 1"
+        )),
+        "{:?}",
+        previa.cambios
+    );
+    assert_eq!(prueba.permisos(), 0);
+    assert_eq!(
+        prueba
+            .registro()
+            .leer(r"Software\Policies\Microsoft\Windows\Explorer", "DisableSearchBoxSuggestions")
+            .unwrap(),
+        None
+    );
+
+    let busqueda =
+        Pedido { pieza: prueba.pieza("busqueda"), conector: None, opciones: opciones(&[], true) };
+    let previa = gestor.vista_previa(&[busqueda]).unwrap();
+    assert!(previa.pide_permiso);
+    assert!(previa.cambios.iter().any(|c| c.contains("Service   WSearch stops")));
+    assert_eq!(prueba.permisos(), 0);
+
+    // Solo preferencias del usuario: no pide administrador.
+    let preferencias = Pedido {
+        pieza: prueba.pieza("explorador-opciones"),
+        conector: None,
+        opciones: opciones(&[], true),
+    };
+    let previa = gestor.vista_previa(&[preferencias]).unwrap();
+    assert!(!previa.pide_permiso, "{:?}", previa.cambios);
+    assert_eq!(prueba.permisos(), 0);
+
+    prueba.poner("busqueda", None, &opciones(&[], true)).unwrap();
+    assert_eq!(prueba.permisos(), 1);
+    let previa = gestor.vista_previa_restaurar(&["busqueda".to_owned()]).unwrap();
+    assert!(previa.pide_permiso);
+    assert!(previa.cambios.iter().any(|c| c.contains("Service   WSearch starts again")));
+}
+
+#[test]
+fn las_preferencias_de_explorer_no_piden_administrador() {
+    let prueba = Prueba::nueva("preferencias");
+    let pieza = prueba.pieza("explorador-opciones");
+    assert!(!pieza.pide_permiso());
+    prueba.poner("explorador-opciones", None, &opciones(&[], true)).unwrap();
+    assert_eq!(prueba.permisos(), 0);
+    let avanzado = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+    let valor = prueba.registro().leer(avanzado, "HideFileExt").unwrap().unwrap();
+    assert_eq!(valor.datos, 0u32.to_le_bytes());
+
+    let datos = fs::read(prueba.gestor().archivo_restaurar()).unwrap();
+    let letras: Vec<u16> = datos.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+    let texto = String::from_utf16(&letras).unwrap();
+    assert!(texto.contains(
+        r"[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced]"
+    ));
+    assert!(texto.contains(r#""HideFileExt"=-"#));
+
+    prueba.sacar("explorador-opciones").unwrap();
+    assert_eq!(prueba.registro().leer(avanzado, "HideFileExt").unwrap(), None);
+    assert!(prueba.limpio());
+}
+
+#[test]
+fn apaga_y_enciende_apps_de_inicio() {
+    let prueba = Prueba::nueva("arranque");
+    let registro = prueba.registro();
+    registro.escribir(RUN, "App", &Valor::texto(r#""C:\App\app.exe" --min"#)).unwrap();
+    registro.escribir(RUN, "Brickslap barra", &Valor::texto(r#""C:\Smooth\smooth.exe""#)).unwrap();
+    let inicio = prueba.carpeta.join("inicio");
+    fs::create_dir_all(&inicio).unwrap();
+    fs::write(inicio.join("Notas.lnk"), "").unwrap();
+    fs::write(inicio.join("leer.txt"), "").unwrap();
+
+    let gestor = prueba.gestor();
+    let apps = gestor.arranque().unwrap();
+    let nombres: Vec<_> = apps.iter().map(|a| a.nombre.as_str()).collect();
+    assert_eq!(nombres, ["App", "Notas.lnk"]);
+    assert!(apps.iter().all(|a| a.activo));
+
+    gestor.cambiar_arranque("run:App", false).unwrap();
+    let apps = gestor.arranque().unwrap();
+    assert!(!apps[0].activo);
+    assert!(apps[1].activo);
+    let aprobado = registro.leer(APROBADO_RUN, "App").unwrap().unwrap();
+    assert_eq!(aprobado.datos[0], 3);
+    assert_eq!(gestor.estado().unwrap().arranque.len(), 1);
+    let previa = gestor.vista_previa_todo().unwrap();
+    assert!(!previa.pide_permiso);
+    assert!(previa.cambios.iter().any(|c| c.contains("Startup   App starts again")));
+
+    gestor.cambiar_arranque("carpeta:Notas.lnk", false).unwrap();
+    assert!(!gestor.arranque().unwrap()[1].activo);
+    assert_eq!(gestor.estado().unwrap().arranque.len(), 2);
+
+    gestor.restaurar_todo().unwrap();
+    assert!(gestor.arranque().unwrap().iter().all(|a| a.activo));
+    assert_eq!(registro.leer(APROBADO_RUN, "App").unwrap(), None);
+    assert!(gestor.estado().unwrap().arranque.is_empty());
+    assert!(!prueba.carpeta.join("state.json").exists());
+    assert!(!gestor.archivo_restaurar().exists());
+}
+
+#[test]
+fn la_vista_previa_tambien_muestra_ifeo_y_tareas() {
+    let prueba = Prueba::nueva("previa-admin");
+    let gestor = prueba.gestor();
+    let argus = prueba.programa("taskmgr", "Argus");
+    let pedido = Pedido {
+        pieza: prueba.pieza("taskmgr"),
+        conector: Some(argus.clone()),
+        opciones: opciones(&["reemplazar"], false),
+    };
+    let previa = gestor.vista_previa(&[pedido]).unwrap();
+    assert!(previa.pide_permiso);
+    assert!(
+        previa.cambios.iter().any(|c| c.contains("taskmgr.exe opens with Argus")),
+        "{:?}",
+        previa.cambios
+    );
+    assert!(
+        previa
+            .cambios
+            .iter()
+            .any(|c| c.contains("Image File Execution Options\\taskmgr.exe\\Debugger")),
+        "{:?}",
+        previa.cambios
+    );
+    assert!(previa.cambios.iter().any(|c| c.contains("trigger.exe")), "{:?}", previa.cambios);
+    assert_eq!(prueba.permisos(), 0);
+    assert!(prueba.servicios.0.ifeo.lock().unwrap().is_empty());
+
+    let pieza = prueba.pieza("telemetria");
+    let tarea = pieza.tareas[0].clone();
+    prueba.servicios.0.tareas.lock().unwrap().insert(tarea.clone(), true);
+    prueba.servicios.0.estado.lock().unwrap().insert("DiagTrack".into(), (AUTOMATICO, true));
+    let telemetria = Pedido { pieza, conector: None, opciones: opciones(&[], true) };
+    let previa = gestor.vista_previa(&[telemetria]).unwrap();
+    assert!(previa.pide_permiso);
+    assert!(
+        previa.cambios.iter().any(|c| c.contains(&format!("Task      {tarea} is disabled"))),
+        "{:?}",
+        previa.cambios
+    );
+    assert!(
+        previa.cambios.iter().any(|c| c.contains("Service   DiagTrack stops")),
+        "{:?}",
+        previa.cambios
+    );
+    assert_eq!(prueba.permisos(), 0);
+
+    // Si otro programa ya reemplaza el .exe, la vista previa lo avisa.
+    prueba.servicios.0.ifeo.lock().unwrap().insert("taskmgr.exe".into(), "ajeno".into());
+    let pedido = Pedido {
+        pieza: prueba.pieza("taskmgr"),
+        conector: Some(argus),
+        opciones: opciones(&["reemplazar"], false),
+    };
+    let previa = gestor.vista_previa(&[pedido]).unwrap();
+    assert!(previa.cambios.iter().any(|c| c.contains("Conflict")), "{:?}", previa.cambios);
+    assert!(!previa.cambios.iter().any(|c| c.contains("opens with Argus")), "{:?}", previa.cambios);
 }

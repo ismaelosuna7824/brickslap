@@ -9,6 +9,9 @@ use std::{fs, io};
 
 pub(crate) const INCLUIDAS: &[&str] = &[
     include_str!("../parts/explorador.toml"),
+    include_str!("../parts/anuncios.toml"),
+    include_str!("../parts/entrega.toml"),
+    include_str!("../parts/explorador-opciones.toml"),
     include_str!("../parts/taskmgr.toml"),
     include_str!("../parts/barra.toml"),
     include_str!("../parts/escritorio.toml"),
@@ -41,6 +44,9 @@ pub struct Pieza {
     /// Servicios que se detienen al apagarla.
     #[serde(default)]
     pub servicios: Vec<String>,
+    /// Tareas programadas que se desactivan al apagarla.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tareas: Vec<String>,
     /// Políticas que le dicen a Windows que no la use más.
     #[serde(default, rename = "ajuste")]
     pub ajustes: Vec<Ajuste>,
@@ -106,6 +112,9 @@ impl Pieza {
         if let Some(nombre) = pieza.procesos.iter().find(|p| procesos::protegido(p)) {
             return Err(format!("Windows needs the {nombre} process"));
         }
+        if let Some(tarea) = pieza.tareas.iter().find(|t| !sistema::tarea_valida(t)) {
+            return Err(format!("{tarea} isn't a valid scheduled task"));
+        }
         let ajustes = pieza.funciones.iter().flat_map(|f| &f.ajustes).chain(&pieza.ajustes);
         if let Some(ajuste) = ajustes.into_iter().find(|a| !a.permitido()) {
             return Err(format!("Brickslap can't change {}", ajuste.clave));
@@ -123,7 +132,10 @@ impl Pieza {
 
     /// Si tiene algo que apagar.
     pub fn se_apaga(&self) -> bool {
-        !self.servicios.is_empty() || !self.ajustes.is_empty() || !self.procesos.is_empty()
+        !self.servicios.is_empty()
+            || !self.tareas.is_empty()
+            || !self.ajustes.is_empty()
+            || !self.procesos.is_empty()
     }
 
     /// Si es un servicio elegido de la lista, y no una pieza pensada como tal.
@@ -142,8 +154,12 @@ impl Pieza {
     /// Si apagarla o cambiarla necesita administrador.
     pub fn pide_permiso(&self) -> bool {
         !self.servicios.is_empty()
-            || !self.ajustes.is_empty()
-            || self.funciones.iter().any(|f| f.accion == Accion::Ejecutable)
+            || !self.tareas.is_empty()
+            || self.ajustes.iter().any(|a| !a.usuario)
+            || self
+                .funciones
+                .iter()
+                .any(|f| f.accion == Accion::Ejecutable || f.ajustes.iter().any(|a| !a.usuario))
     }
 }
 
@@ -158,6 +174,7 @@ pub(crate) fn agregar(carpeta: &Path, nombre: &str, visible: &str) -> io::Result
         nota: String::new(),
         confirmar: String::new(),
         servicios: vec![nombre.to_owned()],
+        tareas: Vec::new(),
         ajustes: Vec::new(),
         procesos: Vec::new(),
         mide: Vec::new(),

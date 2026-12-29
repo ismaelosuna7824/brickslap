@@ -8,8 +8,8 @@ use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, 
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE,
     KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW,
-    RegDeleteValueW, RegEnumKeyExW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
-    RegSetValueExW,
+    RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW,
+    RegQueryValueExW, RegSetValueExW,
 };
 
 pub(crate) fn ancho(texto: &str) -> Vec<u16> {
@@ -164,6 +164,56 @@ impl Registro {
             ERROR_FILE_NOT_FOUND => Ok(()),
             codigo => resultado(codigo),
         }
+    }
+
+    /// Todos los valores de una clave, con su nombre.
+    pub fn valores(&self, clave: &str) -> io::Result<Vec<(String, Valor)>> {
+        let Some(abierta) = self.abrir(clave, KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE)? else {
+            return Ok(Vec::new());
+        };
+        let (mut subclaves, mut valores) = (0, 0);
+        resultado(unsafe {
+            RegQueryInfoKeyW(
+                abierta.0,
+                null_mut(),
+                null_mut(),
+                null(),
+                &mut subclaves,
+                null_mut(),
+                null_mut(),
+                &mut valores,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        })?;
+        let mut lista = Vec::new();
+        for i in 0..valores {
+            let mut nombre = [0u16; 512];
+            let mut largo = nombre.len() as u32;
+            let codigo = unsafe {
+                RegEnumValueW(
+                    abierta.0,
+                    i,
+                    nombre.as_mut_ptr(),
+                    &mut largo,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                )
+            };
+            if codigo == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            resultado(codigo)?;
+            let nombre = String::from_utf16_lossy(&nombre[..largo as usize]);
+            if let Some(valor) = self.leer(clave, &nombre)? {
+                lista.push((nombre, valor));
+            }
+        }
+        Ok(lista)
     }
 
     /// Los nombres de las subclaves, en el orden en que las da Windows.

@@ -1,0 +1,11 @@
+id = "entrega"
+nombre = "Update sharing"
+original = "Delivery Optimization"
+descripcion = "Windows Update shares downloads with other PCs and the internet."
+nota = "Updates still download from Microsoft; they stop using peer-to-peer."
+prescindible = true
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization'
+nombre = "DODownloadMode"
+valor = 0

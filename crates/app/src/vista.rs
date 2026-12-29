@@ -7,7 +7,9 @@ use brickslap_core::catalogo::Catalogo;
 use brickslap_core::conector::{self, Conector};
 use brickslap_core::pieza::{Accion, Pieza};
 use brickslap_core::sistema::{self, Detalle, Inicio, Servicio};
-use brickslap_core::{Activo, Estado, Gestor, Opciones, Pedido, memoria, procesos};
+use brickslap_core::{
+    Activo, Arranque, Estado, Gestor, Opciones, Pedido, VistaPrevia, memoria, procesos,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -49,6 +51,7 @@ enum Pagina {
     Pieza(String),
     Limpieza,
     Servicios,
+    Inicio,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -88,6 +91,8 @@ pub struct Vista {
     catalogo: Arc<Catalogo>,
     instalados: HashMap<String, bool>,
     estado: Estado,
+    /// Las apps que arrancan al iniciar sesión.
+    arranque: Vec<Arranque>,
     /// Por id de pieza.
     problemas: HashMap<String, String>,
     /// Si el estado guardado no se pudo leer.
@@ -184,6 +189,7 @@ impl Vista {
             catalogo,
             instalados: HashMap::new(),
             estado: Estado::default(),
+            arranque: Vec::new(),
             problemas: HashMap::new(),
             sin_estado: None,
             elegidos: HashMap::new(),
@@ -218,6 +224,7 @@ impl Vista {
                 (Estado::default(), Some(format!("Couldn't read the saved state: {error}")))
             }
         };
+        self.arranque = self.gestor.arranque().unwrap_or_default();
 
         self.problemas.clear();
         for (id, activo) in &self.estado.activos {
@@ -325,12 +332,90 @@ impl Vista {
             nueva && !p.pieza.confirmar.is_empty()
         });
         let Some(delicada) = delicada else {
-            return self.confirmado(pedidos, window, cx);
+            return self.revisar(pedidos, window, cx);
         };
         let titulo = format!("Replace {}?", delicada.pieza.original);
         let texto = delicada.pieza.confirmar.clone();
         preguntar(titulo, texto, "Replace", window, cx, move |this, window, cx| {
-            this.confirmado(pedidos, window, cx);
+            this.revisar(pedidos, window, cx);
+        });
+    }
+
+    /// Calcula lo que cambiaría y, si pide administrador, lo muestra antes del aviso de Windows.
+    fn revisar(&mut self, pedidos: Vec<Pedido>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.libre() {
+            return;
+        }
+        self.tarea = Tarea::Cambiando;
+        cx.notify();
+        let gestor = self.gestor.clone();
+        let para_calcular = pedidos.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let previa =
+                cx.background_spawn(async move { gestor.vista_previa(&para_calcular) }).await;
+            this.update_in(cx, |this, window, cx| {
+                this.tarea = Tarea::Ninguna;
+                cx.notify();
+                match previa {
+                    Ok(previa) if previa.pide_permiso && !previa.cambios.is_empty() => {
+                        this.pedir_previa(
+                            previa,
+                            "Apply changes",
+                            window,
+                            cx,
+                            move |this, window, cx| {
+                                this.confirmado(pedidos, window, cx);
+                            },
+                        );
+                    }
+                    Ok(_) => this.confirmado(pedidos, window, cx),
+                    Err(error) => avisar_error(error, window, cx),
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn pedir_previa(
+        &mut self,
+        previa: VistaPrevia,
+        aceptar: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        seguir: impl FnOnce(&mut Vista, &mut Window, &mut Context<Vista>) + 'static,
+    ) {
+        let vista = cx.weak_entity();
+        let seguir = Rc::new(RefCell::new(Some(seguir)));
+        let cambios = previa.cambios;
+        window.open_alert_dialog(cx, move |alerta, _, _| {
+            let (vista, seguir) = (vista.clone(), seguir.clone());
+            let lista = v_flex().w_full().gap_1().max_h(px(300.)).overflow_y_scrollbar().children(
+                cambios.iter().map(|linea| div().w_full().min_w_0().text_sm().child(linea.clone())),
+            );
+            alerta
+                .confirm()
+                .title("Review these changes")
+                .description(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .child("Windows will ask for administrator permission once."),
+                        )
+                        .child(lista),
+                )
+                .ok_text(aceptar)
+                .ok_variant(ButtonVariant::Primary)
+                .cancel_text("Cancel")
+                .width(px(600.))
+                .on_ok(move |_, window, cx| {
+                    if let Some(seguir) = seguir.borrow_mut().take() {
+                        let _ = vista.update(cx, |this, cx| seguir(this, window, cx));
+                    }
+                    true
+                })
         });
     }
 
@@ -349,6 +434,46 @@ impl Vista {
     }
 
     fn restaurar(&mut self, piezas: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.libre() {
+            return;
+        }
+        self.tarea = Tarea::Cambiando;
+        cx.notify();
+        let gestor = self.gestor.clone();
+        let para_calcular = piezas.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let previa = cx
+                .background_spawn(async move { gestor.vista_previa_restaurar(&para_calcular) })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.tarea = Tarea::Ninguna;
+                cx.notify();
+                match previa {
+                    Ok(previa) if previa.pide_permiso && !previa.cambios.is_empty() => {
+                        this.pedir_previa(
+                            previa,
+                            "Back to Windows",
+                            window,
+                            cx,
+                            move |this, window, cx| {
+                                this.restaurar_ahora(piezas, window, cx);
+                            },
+                        );
+                    }
+                    Ok(_) => this.restaurar_ahora(piezas, window, cx),
+                    Err(error) => avisar_error(error, window, cx),
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn restaurar_ahora(
+        &mut self,
+        piezas: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.hacer(
             Tarea::Cambiando,
             window,
@@ -358,6 +483,63 @@ impl Vista {
                 let aviso = Notification::success("Everything is back to how Windows ships it.");
                 window.push_notification(aviso, cx);
             },
+        );
+    }
+
+    fn restaurar_todo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.libre() {
+            return;
+        }
+        self.tarea = Tarea::Cambiando;
+        cx.notify();
+        let gestor = self.gestor.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let previa = cx.background_spawn(async move { gestor.vista_previa_todo() }).await;
+            this.update_in(cx, |this, window, cx| {
+                this.tarea = Tarea::Ninguna;
+                cx.notify();
+                match previa {
+                    Ok(previa) if previa.pide_permiso && !previa.cambios.is_empty() => {
+                        this.pedir_previa(previa, "Restore all", window, cx, |this, window, cx| {
+                            this.restaurar_todo_ahora(window, cx);
+                        });
+                    }
+                    Ok(_) => this.restaurar_todo_ahora(window, cx),
+                    Err(error) => avisar_error(error, window, cx),
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    fn restaurar_todo_ahora(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hacer(
+            Tarea::Cambiando,
+            window,
+            cx,
+            |gestor| gestor.restaurar_todo(),
+            |_, window, cx| {
+                let aviso = Notification::success("Everything is back to how Windows ships it.");
+                window.push_notification(aviso, cx);
+            },
+        );
+    }
+
+    /// Apaga o vuelve a encender una app de inicio.
+    fn cambiar_arranque(
+        &mut self,
+        app: Arranque,
+        activo: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clave = app.clave.clone();
+        self.hacer(
+            Tarea::Cambiando,
+            window,
+            cx,
+            move |gestor| gestor.cambiar_arranque(&clave, activo),
+            |_, _, _| {},
         );
     }
 
@@ -757,6 +939,19 @@ impl Vista {
                             })),
                     )
                     .child(
+                        Button::new("inicio")
+                            .selected(self.pagina == Pagina::Inicio)
+                            .w_full()
+                            .outline()
+                            .icon(IconName::Rocket)
+                            .label("Startup apps")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pagina = Pagina::Inicio;
+                                this.leer();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         Button::new("otro-exe")
                             .w_full()
                             .outline()
@@ -1074,13 +1269,16 @@ impl Vista {
     fn seccion_recursos(&self, pieza: &Pieza, cx: &mut Context<Self>) -> impl IntoElement {
         let mut filas = Vec::new();
         if pieza.se_apaga() {
-            let apagada = self.opciones(pieza).apagada;
-            let partes: Vec<_> =
-                pieza.servicios.iter().chain(&pieza.procesos).map(String::as_str).collect();
+            let mut partes: Vec<String> =
+                pieza.servicios.iter().chain(&pieza.procesos).cloned().collect();
+            if !pieza.tareas.is_empty() {
+                partes.push(format!("{} scheduled tasks", pieza.tareas.len()));
+            }
             let partes = match partes.is_empty() {
                 true => "With a Windows policy".to_owned(),
                 false => partes.join(", "),
             };
+            let apagada = self.opciones(pieza).apagada;
             let memoria = match (self.activo(pieza), self.medida.piezas.get(&pieza.id)) {
                 (Some(a), Some(&ahora)) if apagada => {
                     format!("Before {} · now {}", megas(a.memoria_antes), megas(ahora))
@@ -1398,6 +1596,49 @@ impl Vista {
             .into_any_element()
     }
 
+    fn pagina_inicio(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let filas: Vec<_> = self
+            .arranque
+            .iter()
+            .map(|app| {
+                let app2 = app.clone();
+                fila()
+                    .child(Icon::new(IconName::Rocket).text_color(cx.theme().muted_foreground))
+                    .child(textos(app.nombre.clone(), app.comando.clone(), cx))
+                    .child(
+                        Switch::new(SharedString::from(format!("arranque-{}", app.clave)))
+                            .accessibility_label(app.nombre.clone())
+                            .checked(app.activo)
+                            .disabled(!self.libre())
+                            .on_change(cx.listener(move |this, valor: &bool, window, cx| {
+                                this.cambiar_arranque(app2.clone(), *valor, window, cx);
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let mut partes = vec![v_flex()
+            .gap_1()
+            .child(div().text_2xl().font_semibold().child("Startup apps"))
+            .child(div().text_color(cx.theme().muted_foreground).child(
+                "The apps that start by themselves when you sign in. Only your account changes, \
+                 and no administrator permission is needed.",
+            ))
+            .into_any_element()];
+        if self.arranque.is_empty() {
+            partes.push(
+                div()
+                    .p_4()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No startup apps found.")
+                    .into_any_element(),
+            );
+        } else {
+            partes.push(lista(filas, cx).into_any_element());
+        }
+        partes
+    }
+
     fn pagina_servicios(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (filas, [en_uso, todos, apagados]) = self.servicios_a_la_vista(cx);
         let marcados = |apagados: bool| -> Vec<&(Servicio, usize)> {
@@ -1514,15 +1755,15 @@ impl Vista {
     fn pie(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let abierta = match &self.pagina {
             Pagina::Pieza(id) => self.catalogo.pieza(id).filter(|p| self.activo(p).is_some()),
-            Pagina::Limpieza | Pagina::Servicios => None,
+            Pagina::Limpieza | Pagina::Servicios | Pagina::Inicio => None,
         };
         let completar = match &self.pagina {
             Pagina::Pieza(id) => {
                 self.catalogo.pieza(id).filter(|p| self.opciones(p) != p.completa())
             }
-            Pagina::Limpieza | Pagina::Servicios => None,
+            Pagina::Limpieza | Pagina::Servicios | Pagina::Inicio => None,
         };
-        let hay_cambios = !self.estado.activos.is_empty();
+        let hay_cambios = !self.estado.activos.is_empty() || !self.estado.arranque.is_empty();
         h_flex()
             .flex_none()
             .h_12()
@@ -1543,6 +1784,17 @@ impl Vista {
                         cx.reveal_path(&this.gestor.archivo_restaurar());
                     }),
                 ))
+                .child(
+                    Button::new("restaurar-todo")
+                        .small()
+                        .outline()
+                        .icon(IconName::Undo2)
+                        .label("Restore all")
+                        .disabled(!self.libre())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.restaurar_todo(window, cx);
+                        })),
+                )
             })
             .when_some(abierta.cloned(), |d, pieza| {
                 d.child(
@@ -1589,6 +1841,7 @@ impl Render for Vista {
                 self.pagina_pieza(pieza, cx)
             }
             Pagina::Limpieza => self.pagina_limpieza(cx),
+            Pagina::Inicio => self.pagina_inicio(cx),
         };
         let avisos = self.sin_estado.iter().cloned().chain(
             self.catalogo.errores.iter().map(|error| format!("Couldn't use the file {error}")),
@@ -1708,6 +1961,9 @@ fn icono(pieza: &Pieza) -> IconName {
         "escritorio" => IconName::Monitor,
         "barra" => IconName::PanelBottom,
         "taskmgr" => IconName::Activity,
+        "anuncios" => IconName::Megaphone,
+        "entrega" => IconName::Download,
+        "explorador-opciones" => IconName::FolderOpen,
         "widgets" => IconName::LayoutDashboard,
         "telemetria" => IconName::Eye,
         "edge" => IconName::Globe,

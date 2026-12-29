@@ -22,7 +22,9 @@ use pieza::{Accion, Funcion, Pieza};
 use procesos::Proceso;
 use registro::{Escritura, Registro, Respaldo, Valor};
 use serde::{Deserialize, Serialize};
-use sistema::{Ajuste, AjusteAntes, Antes, ConPermiso, Control, IfeoAntes, Orden, Servicio};
+use sistema::{
+    Ajuste, AjusteAntes, Antes, ConPermiso, Control, IfeoAntes, Orden, Servicio, TareaAntes,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -42,6 +44,12 @@ const WIN_E: &str =
     r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow";
 const SESION: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 const INICIO: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const APROBADO_RUN: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+const APROBADO_CARPETA: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+const ARRANQUE_APAGADO: [u8; 12] = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const ARRANQUE_ENCENDIDO: [u8; 12] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 /// Qué se le pide a una pieza.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -52,7 +60,24 @@ pub struct Opciones {
     pub apagada: bool,
 }
 
+/// Una app que arranca al iniciar sesión.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Arranque {
+    pub clave: String,
+    pub nombre: String,
+    pub comando: String,
+    pub activo: bool,
+}
+
+/// Lo que se va a cambiar, para mostrarlo antes de pedir permiso.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VistaPrevia {
+    pub cambios: Vec<String>,
+    pub pide_permiso: bool,
+}
+
 /// Una pieza, el programa que la reemplaza (si hace falta uno) y qué hacer con ella.
+#[derive(Clone)]
 pub struct Pedido {
     pub pieza: Pieza,
     pub conector: Option<Conector>,
@@ -92,6 +117,9 @@ pub struct Activo {
     pub respaldo: Respaldo,
     /// Cómo estaban los servicios que apagamos.
     pub servicios: Vec<Antes>,
+    /// Cómo estaban las tareas programadas que apagamos.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tareas: Vec<TareaAntes>,
     /// Cómo estaba la configuración del equipo que cambiamos.
     pub ajustes: Vec<AjusteAntes>,
     /// El ícono de la barra de tareas que cambiamos.
@@ -115,6 +143,7 @@ impl Activo {
         self.funciones.is_empty()
             && !self.apagada
             && self.servicios.is_empty()
+            && self.tareas.is_empty()
             && self.ajustes.is_empty()
             && self.icono.is_none()
             && self.ifeo.is_none()
@@ -134,6 +163,9 @@ impl Activo {
 pub struct Estado {
     /// Por id de pieza.
     pub activos: BTreeMap<String, Activo>,
+    /// Apps de inicio que apagamos, con lo necesario para volver a encenderlas.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub arranque: BTreeMap<String, Respaldo>,
 }
 
 /// Lo que se quiere que quede puesto en una pieza.
@@ -145,6 +177,7 @@ struct Destino {
     escrituras: Vec<Escritura>,
     apagada: bool,
     servicios: Vec<String>,
+    tareas: Vec<String>,
     ajustes: Vec<Ajuste>,
     procesos: Vec<String>,
     ventanas: Vec<String>,
@@ -161,6 +194,8 @@ pub struct Gestor {
     carpeta: PathBuf,
     /// Los accesos directos fijados en la barra de tareas.
     fijados: PathBuf,
+    /// La carpeta de Inicio del menú Start del usuario.
+    inicio: PathBuf,
 }
 
 impl Gestor {
@@ -170,7 +205,13 @@ impl Gestor {
         carpeta: PathBuf,
         fijados: PathBuf,
     ) -> Self {
-        Self { registro, sistema, carpeta, fijados }
+        Self { registro, sistema, carpeta, fijados, inicio: PathBuf::new() }
+    }
+
+    /// La carpeta de accesos directos que arrancan solos al iniciar sesión.
+    pub fn con_inicio(mut self, ruta: PathBuf) -> Self {
+        self.inicio = ruta;
+        self
     }
 
     pub fn del_usuario() -> io::Result<Self> {
@@ -190,8 +231,10 @@ impl Gestor {
             return Err(io::Error::other("Close Piezas first, then open Brickslap again."));
         }
         traspaso::traer(&anterior, &carpeta)?;
-        let fijados = variable("APPDATA")?.join(barra::CARPETA);
-        Ok(Self::nuevo(Registro::usuario(), sistema, carpeta, fijados))
+        let appdata = variable("APPDATA")?;
+        let fijados = appdata.join(barra::CARPETA);
+        let inicio = appdata.join(r"Microsoft\Windows\Start Menu\Programs\Startup");
+        Ok(Self::nuevo(Registro::usuario(), sistema, carpeta, fijados).con_inicio(inicio))
     }
 
     fn carpeta_piezas(&self) -> PathBuf {
@@ -280,6 +323,7 @@ impl Gestor {
             nota: "Windows asks for administrator permission once. If the replacement is missing, the original opens. Only works for programs Windows starts by this .exe.".into(),
             confirmar: String::new(),
             servicios: Vec::new(),
+            tareas: Vec::new(),
             ajustes: Vec::new(),
             procesos: Vec::new(),
             mide: vec![archivo.clone()],
@@ -359,6 +403,307 @@ impl Gestor {
         let destinos = puestas.map(|id| Destino { id: id.clone(), ..Destino::default() });
         self.llevar_a(destinos.collect(), false).map(drop)
     }
+    /// Devuelve todo a Windows: las piezas y las apps de inicio que se apagaron.
+    pub fn restaurar_todo(&self) -> io::Result<()> {
+        let mut estado = self.estado()?;
+        if !estado.arranque.is_empty() {
+            for (_, respaldo) in std::mem::take(&mut estado.arranque) {
+                respaldo.revertir(&self.registro)?;
+            }
+            if estado.activos.is_empty() {
+                self.cerrar(estado)?;
+            } else {
+                self.guardar(&estado)?;
+            }
+        }
+        let ids: Vec<String> = self.estado()?.activos.keys().cloned().collect();
+        if !ids.is_empty() {
+            self.restaurar(&ids)?;
+        }
+        Ok(())
+    }
+
+    /// Las apps que arrancan al iniciar sesión en esta cuenta.
+    pub fn arranque(&self) -> io::Result<Vec<Arranque>> {
+        let mut lista = Vec::new();
+        for (nombre, valor) in self.registro.valores(INICIO)? {
+            if nombre.to_lowercase().starts_with("brickslap ") {
+                continue;
+            }
+            let Some(comando) = registro::texto_sz(&valor) else {
+                continue;
+            };
+            let activo = match self.registro.leer(APROBADO_RUN, &nombre)? {
+                Some(valor) => aprobado_activo(&valor),
+                None => true,
+            };
+            lista.push(Arranque { clave: format!("run:{nombre}"), nombre, comando, activo });
+        }
+        if let Ok(archivos) = fs::read_dir(&self.inicio) {
+            for archivo in archivos.flatten() {
+                let ruta = archivo.path();
+                let extension = ruta.extension().and_then(|e| e.to_str()).map(str::to_lowercase);
+                if !matches!(extension.as_deref(), Some("lnk" | "url" | "exe")) || !ruta.is_file() {
+                    continue;
+                }
+                let nombre = archivo.file_name().to_string_lossy().into_owned();
+                let activo = match self.registro.leer(APROBADO_CARPETA, &nombre)? {
+                    Some(valor) => aprobado_activo(&valor),
+                    None => true,
+                };
+                lista.push(Arranque {
+                    clave: format!("carpeta:{nombre}"),
+                    nombre,
+                    comando: ruta.display().to_string(),
+                    activo,
+                });
+            }
+        }
+        lista.sort_by_key(|a| a.nombre.to_lowercase());
+        Ok(lista)
+    }
+
+    /// Apaga o vuelve a encender una app de inicio. Solo toca esta cuenta.
+    pub fn cambiar_arranque(&self, clave: &str, activo: bool) -> io::Result<()> {
+        let (origen, _) =
+            clave.split_once(':').ok_or_else(|| io::Error::other("Unknown startup app."))?;
+        let aprobado = match origen {
+            "run" => APROBADO_RUN,
+            "carpeta" => APROBADO_CARPETA,
+            _ => return Err(io::Error::other("Unknown startup app.")),
+        };
+        let app = self
+            .arranque()?
+            .into_iter()
+            .find(|a| a.clave == clave)
+            .ok_or_else(|| io::Error::other("That startup app is no longer there."))?;
+        let mut estado = self.estado()?;
+        if activo {
+            if let Some(respaldo) = estado.arranque.remove(clave) {
+                respaldo.revertir(&self.registro)?;
+            } else if !app.activo {
+                let valor = Valor { tipo: REG_BINARY, datos: ARRANQUE_ENCENDIDO.to_vec() };
+                self.registro.escribir(aprobado, &app.nombre, &valor)?;
+            }
+            self.cerrar(estado)?;
+            return Ok(());
+        }
+        if !app.activo {
+            return Ok(());
+        }
+        let plan = vec![Escritura {
+            clave: aprobado.to_owned(),
+            nombre: app.nombre.clone(),
+            valor: Valor { tipo: REG_BINARY, datos: ARRANQUE_APAGADO.to_vec() },
+        }];
+        let respaldo = Respaldo::tomar(&self.registro, plan)?;
+        respaldo.aplicar(&self.registro)?;
+        estado.arranque.insert(clave.to_owned(), respaldo);
+        self.guardar(&estado)
+    }
+
+    /// Lo que `aplicar` cambiaría, sin tocar nada.
+    pub fn vista_previa(&self, pedidos: &[Pedido]) -> io::Result<VistaPrevia> {
+        let mut previa = VistaPrevia::default();
+        let estado = self.estado()?;
+        for pedido in pedidos {
+            let destino = self.destino(pedido)?;
+            let activo = estado.activos.get(&pedido.pieza.id).cloned().unwrap_or_default();
+            self.prever(&destino, &activo, &mut previa)?;
+        }
+        Ok(previa)
+    }
+
+    /// Lo que `restaurar` cambiaría para estas piezas.
+    pub fn vista_previa_restaurar(&self, piezas: &[String]) -> io::Result<VistaPrevia> {
+        let estado = self.estado()?;
+        let mut previa = VistaPrevia::default();
+        for id in piezas {
+            if let Some(activo) = estado.activos.get(id) {
+                let destino = Destino { id: id.clone(), ..Destino::default() };
+                self.prever(&destino, activo, &mut previa)?;
+            }
+        }
+        Ok(previa)
+    }
+
+    /// Lo que `restaurar_todo` cambiaría.
+    pub fn vista_previa_todo(&self) -> io::Result<VistaPrevia> {
+        let estado = self.estado()?;
+        let mut previa = VistaPrevia::default();
+        for (id, activo) in &estado.activos {
+            let destino = Destino { id: id.clone(), ..Destino::default() };
+            self.prever(&destino, activo, &mut previa)?;
+        }
+        for (clave, respaldo) in &estado.arranque {
+            if let Some(cambio) = respaldo.cambios.first()
+                && self.registro.leer(&cambio.clave, &cambio.nombre)?.as_ref()
+                    == Some(&cambio.despues)
+            {
+                let nombre = clave.split_once(':').map_or(clave.as_str(), |(_, n)| n);
+                empujar(&mut previa, format!("Startup   {nombre} starts again"));
+            }
+        }
+        Ok(previa)
+    }
+
+    fn prever(
+        &self,
+        destino: &Destino,
+        activo: &Activo,
+        previa: &mut VistaPrevia,
+    ) -> io::Result<()> {
+        // Todo lo que se escribe en la configuración del usuario: lo que se devuelve de antes y
+        // lo nuevo, solo con el valor final.
+        let mut finales: Vec<(String, String, Option<Valor>)> = Vec::new();
+        for cambio in &activo.respaldo.cambios {
+            finales.push((cambio.clave.clone(), cambio.nombre.clone(), cambio.antes.clone()));
+        }
+        for escritura in &destino.escrituras {
+            match finales
+                .iter_mut()
+                .find(|(c, n, _)| *c == escritura.clave && *n == escritura.nombre)
+            {
+                Some(f) => f.2 = Some(escritura.valor.clone()),
+                None => finales.push((
+                    escritura.clave.clone(),
+                    escritura.nombre.clone(),
+                    Some(escritura.valor.clone()),
+                )),
+            }
+        }
+        for (clave, nombre, final_) in finales {
+            if self.registro.leer(&clave, &nombre)? == final_ {
+                continue;
+            }
+            let ruta = match nombre.is_empty() {
+                true => format!("HKCU\\{clave}"),
+                false => format!("HKCU\\{clave}\\{nombre}"),
+            };
+            let texto = match final_ {
+                Some(valor) => format!("{ruta} = {}", describir_valor(&valor)),
+                None => format!("{ruta} (remove)"),
+            };
+            empujar(previa, format!("Registry  {texto}"));
+        }
+        for antes in activo.servicios.iter().filter(|s| !destino.servicios.contains(&s.nombre)) {
+            if self.sistema.consultar(&antes.nombre)?.is_some_and(|ahora| ahora.apagado()) {
+                empujar(
+                    previa,
+                    format!(
+                        "Service   {} starts again ({})",
+                        antes.nombre,
+                        inicio_texto(antes.inicio)
+                    ),
+                );
+                previa.pide_permiso = true;
+            }
+        }
+        for nombre in &destino.servicios {
+            if self.sistema.consultar(nombre)?.is_some_and(|ahora| !ahora.apagado()) {
+                empujar(previa, format!("Service   {nombre} stops and stays disabled"));
+                previa.pide_permiso = true;
+            }
+        }
+        for tarea in activo.tareas.iter().filter(|t| !destino.tareas.contains(&t.nombre)) {
+            if self.sistema.consultar_tarea(&tarea.nombre)? == Some(false) {
+                empujar(previa, format!("Task      {} starts again", tarea.nombre));
+                previa.pide_permiso = true;
+            }
+        }
+        for nombre in &destino.tareas {
+            if self.sistema.consultar_tarea(nombre)? == Some(true) {
+                empujar(previa, format!("Task      {nombre} is disabled"));
+                previa.pide_permiso = true;
+            }
+        }
+        for AjusteAntes { ajuste, antes, .. } in
+            activo.ajustes.iter().filter(|a| !destino.ajustes.contains(&a.ajuste))
+        {
+            if self.sistema.consultar_ajuste(ajuste)? != Some(ajuste.valor) {
+                continue;
+            }
+            let valor = antes.map_or("(remove)".to_owned(), |v| v.to_string());
+            empujar(
+                previa,
+                format!("Policy    HKLM\\{}\\{} = {valor}", ajuste.clave, ajuste.nombre),
+            );
+            previa.pide_permiso = true;
+        }
+        for ajuste in &destino.ajustes {
+            if self.sistema.consultar_ajuste(ajuste)? != Some(ajuste.valor) {
+                empujar(
+                    previa,
+                    format!(
+                        "Policy    HKLM\\{}\\{} = {}",
+                        ajuste.clave, ajuste.nombre, ajuste.valor
+                    ),
+                );
+                previa.pide_permiso = true;
+            }
+        }
+        if let Some(ifeo) = &activo.ifeo {
+            let sigue =
+                destino.ifeo.as_ref().is_some_and(|(exe, _)| exe.eq_ignore_ascii_case(&ifeo.exe));
+            if !sigue && self.sistema.consultar_ifeo(&ifeo.exe)?.as_deref() == Some(&ifeo.despues) {
+                let valor = match &ifeo.antes {
+                    Some(antes) => format!("= {antes}"),
+                    None => " (remove)".to_owned(),
+                };
+                empujar(
+                    previa,
+                    format!("Program   HKLM\\{}\\Debugger{valor}", sistema::clave_ifeo(&ifeo.exe)),
+                );
+                previa.pide_permiso = true;
+            }
+        }
+        if let Some((exe, valor)) = &destino.ifeo {
+            let actual = self.sistema.consultar_ifeo(exe)?;
+            let nuestro = activo
+                .ifeo
+                .as_ref()
+                .filter(|i| i.exe.eq_ignore_ascii_case(exe))
+                .map(|i| i.despues.as_str());
+            if actual.as_deref() != Some(valor.as_str()) {
+                if actual.is_some() && actual.as_deref() != nuestro {
+                    empujar(previa, format!("Conflict  another program already replaces {exe}"));
+                } else {
+                    let nombre =
+                        destino.programa.as_ref().map_or("the replacement", |p| p.nombre.as_str());
+                    empujar(previa, format!("Program   {exe} opens with {nombre}"));
+                    empujar(
+                        previa,
+                        format!("Registry  HKLM\\{}\\Debugger = {valor}", sistema::clave_ifeo(exe)),
+                    );
+                    if let Ok(trigger) = sistema::ruta_trigger() {
+                        empujar(previa, format!("File      {}", trigger.display()));
+                    }
+                    previa.pide_permiso = true;
+                }
+            } else if !self.sistema.trigger_presente() {
+                if let Ok(trigger) = sistema::ruta_trigger() {
+                    empujar(previa, format!("File      {}", trigger.display()));
+                }
+                previa.pide_permiso = true;
+            }
+        }
+        if destino.icono
+            && activo.icono.is_none()
+            && let Some(programa) = &destino.programa
+        {
+            empujar(previa, format!("Taskbar   the pinned icon becomes {}", programa.nombre));
+        }
+        if activo.icono.is_some() && !destino.icono {
+            empujar(previa, "Taskbar   the File Explorer icon comes back".to_owned());
+        }
+        if !destino.abrir
+            && activo.abierto
+            && let Some(programa) = &activo.programa
+        {
+            empujar(previa, format!("App       {} closes", programa.nombre));
+        }
+        Ok(())
+    }
 
     fn destino(&self, Pedido { pieza, conector, opciones }: &Pedido) -> io::Result<Destino> {
         let programa = conector.as_ref().map(encontrar).transpose()?;
@@ -366,7 +711,10 @@ impl Gestor {
         let mut destino = Destino { id: pieza.id.clone(), apagada, ..Destino::default() };
         if apagada {
             destino.servicios = pieza.servicios.clone();
-            destino.ajustes = pieza.ajustes.clone();
+            destino.tareas = pieza.tareas.clone();
+            for ajuste in &pieza.ajustes {
+                aplicar_ajuste(&mut destino, ajuste);
+            }
             destino.procesos = pieza.procesos.clone();
         }
         for funcion in pieza.funciones.iter().filter(|f| opciones.funciones.contains(&f.id)) {
@@ -374,7 +722,9 @@ impl Gestor {
                 return Err(io::Error::other("Choose a program first."));
             };
             destino.funciones.insert(funcion.id.clone());
-            destino.ajustes.extend(funcion.ajustes.iter().cloned());
+            for ajuste in &funcion.ajustes {
+                aplicar_ajuste(&mut destino, ajuste);
+            }
             destino.icono |= funcion.accion == Accion::Icono;
             destino.abrir |= funcion.accion == Accion::Barra;
             destino.escrituras.extend(match funcion.accion {
@@ -469,6 +819,7 @@ impl Gestor {
             activo.respaldo = Respaldo::tomar(&self.registro, destino.escrituras)?;
             // Lo que ya no se usa del equipo se devolvió recién; no hace falta recordarlo.
             activo.servicios.retain(|s| destino.servicios.contains(&s.nombre));
+            activo.tareas.retain(|t| destino.tareas.contains(&t.nombre));
             activo.ajustes.retain(|a| destino.ajustes.contains(&a.ajuste));
             if seguir {
                 let encendido = |nombre: &str| {
@@ -604,6 +955,22 @@ impl Gestor {
                 activo.servicios.push(ahora);
             }
         }
+        for antes in activo.tareas.iter().filter(|t| !destino.tareas.contains(&t.nombre)) {
+            ordenes.push(Orden::DevolverTarea(antes.clone()));
+        }
+        for nombre in &destino.tareas {
+            if self.sistema.consultar_tarea(nombre)? != Some(true) {
+                continue;
+            }
+            ordenes.push(Orden::Tarea { nombre: nombre.clone(), antes: true, despues: false });
+            if !activo.tareas.iter().any(|t| t.nombre == *nombre) {
+                activo.tareas.push(TareaAntes {
+                    nombre: nombre.clone(),
+                    antes: true,
+                    despues: false,
+                });
+            }
+        }
         for ajuste in &destino.ajustes {
             let antes = self.sistema.consultar_ajuste(ajuste)?;
             if antes == Some(ajuste.valor) {
@@ -665,6 +1032,12 @@ impl Gestor {
                         antes: previo.antes,
                         despues: valor.clone(),
                     });
+                } else if !self.sistema.trigger_presente() {
+                    ordenes.push(Orden::Ifeo {
+                        exe: exe.clone(),
+                        antes: actual.clone(),
+                        despues: valor.clone(),
+                    });
                 }
             }
             Some(previo) => {
@@ -701,7 +1074,7 @@ impl Gestor {
     /// Guarda el estado sin las piezas que ya no tienen nada puesto.
     fn cerrar(&self, mut estado: Estado) -> io::Result<()> {
         estado.activos.retain(|_, activo| !activo.vacio());
-        if !estado.activos.is_empty() {
+        if !estado.activos.is_empty() || !estado.arranque.is_empty() {
             return self.guardar(&estado);
         }
         for archivo in [self.archivo_estado(), self.archivo_restaurar()] {
@@ -716,7 +1089,7 @@ impl Gestor {
     fn guardar(&self, estado: &Estado) -> io::Result<()> {
         let activos = || estado.activos.values();
         let reg = registro::archivo_reg(
-            activos().map(|a| &a.respaldo),
+            activos().map(|a| &a.respaldo).chain(estado.arranque.values()),
             &[VERBO, VERBO_ANTERIOR, EXPLORAR, ICONO, WIN_E],
             activos().flat_map(|a| &a.servicios),
             activos().flat_map(|a| &a.ajustes),
@@ -740,6 +1113,21 @@ impl Gestor {
                 return Ok(Some(format!("Windows turned {} back on.", antes.nombre)));
             }
         }
+        for tarea in &activo.tareas {
+            if self.sistema.consultar_tarea(&tarea.nombre)? == Some(true) {
+                return Ok(Some(format!(
+                    "Windows turned the {} task back on.",
+                    tarea.nombre.rsplit('\\').next().unwrap_or(&tarea.nombre)
+                )));
+            }
+        }
+        if activo.abierto && self.sistema.barra_visible()? {
+            let nombre = activo.programa.as_ref().map_or("the taskbar app", |p| p.nombre.as_str());
+            return Ok(Some(format!(
+                "The Windows taskbar is still showing. Open {nombre} and turn on its option to \
+                 replace the taskbar, or press Repair to open it."
+            )));
+        }
         for AjusteAntes { ajuste, .. } in &activo.ajustes {
             if self.sistema.consultar_ajuste(ajuste)? != Some(ajuste.valor) {
                 return Ok(Some(format!("Windows changed the {} setting.", ajuste.nombre)));
@@ -747,7 +1135,14 @@ impl Gestor {
         }
         if let Some(ifeo) = &activo.ifeo {
             match self.sistema.consultar_ifeo(&ifeo.exe) {
-                Ok(actual) if actual.as_deref() == Some(ifeo.despues.as_str()) => {}
+                Ok(actual) if actual.as_deref() == Some(ifeo.despues.as_str()) => {
+                    if !self.sistema.trigger_presente() {
+                        return Ok(Some(
+                            "Brickslap's trigger file is missing. Press Repair to put it back."
+                                .into(),
+                        ));
+                    }
+                }
                 Ok(_) => {
                     return Ok(Some(format!("Another program changed how {} opens.", ifeo.exe)));
                 }
@@ -787,6 +1182,53 @@ impl Gestor {
         // Al final: el verbo ya existe cuando pasa a ser el predeterminado.
         plan.push(escritura(CARPETAS, "", "Brickslap"));
         Ok(plan)
+    }
+}
+
+fn aplicar_ajuste(destino: &mut Destino, ajuste: &Ajuste) {
+    if ajuste.usuario {
+        destino.escrituras.push(Escritura {
+            clave: ajuste.clave.clone(),
+            nombre: ajuste.nombre.clone(),
+            valor: Valor { tipo: REG_DWORD, datos: ajuste.valor.to_le_bytes().to_vec() },
+        });
+    } else {
+        destino.ajustes.push(ajuste.clone());
+    }
+}
+
+fn aprobado_activo(valor: &Valor) -> bool {
+    valor.datos.first().is_none_or(|byte| matches!(byte, 0 | 2))
+}
+
+fn inicio_texto(inicio: u32) -> &'static str {
+    match inicio {
+        2 => "automatic",
+        3 => "on demand",
+        4 => "disabled",
+        _ => "as before",
+    }
+}
+
+fn describir_valor(valor: &Valor) -> String {
+    if let Some(texto) = registro::texto_sz(valor) {
+        return format!("{texto:?}");
+    }
+    if valor.tipo == REG_DWORD
+        && let Ok(datos) = <[u8; 4]>::try_from(valor.datos.as_slice())
+    {
+        return u32::from_le_bytes(datos).to_string();
+    }
+    format!("{} ({} bytes)", hex(&valor.datos), valor.datos.len())
+}
+
+fn hex(datos: &[u8]) -> String {
+    datos.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn empujar(previa: &mut VistaPrevia, linea: String) {
+    if !previa.cambios.contains(&linea) {
+        previa.cambios.push(linea);
     }
 }
 

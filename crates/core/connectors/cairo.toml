@@ -1,0 +1,11 @@
+id = "cairo"
+pieza = "escritorio"
+nombre = "Cairo Shell"
+descripcion = "A full desktop, taskbar and Start menu for Windows. Free and open source."
+sitio = "https://cairodesktop.com"
+winget = "Cairo.Cairo"
+programa = [
+    '%ProgramFiles%\Cairo Shell\CairoDesktop.exe',
+    '%ProgramFiles(x86)%\Cairo Shell\CairoDesktop.exe',
+]
+procesos = ["CairoDesktop.exe"]

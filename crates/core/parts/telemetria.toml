@@ -1,9 +1,19 @@
 id = "telemetria"
 nombre = "Telemetry"
 original = "Windows telemetry"
-descripcion = "Usage data Windows sends to Microsoft."
+descripcion = "Usage data Windows sends to Microsoft, and the tasks that collect it."
 nota = "On Windows Home and Pro the policy still allows the required minimum, but the service that sends it stays off."
 servicios = ["DiagTrack"]
+tareas = [
+    '\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser',
+    '\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser Exp',
+    '\Microsoft\Windows\Application Experience\ProgramDataUpdater',
+    '\Microsoft\Windows\Application Experience\StartupAppTask',
+    '\Microsoft\Windows\Customer Experience Improvement Program\Consolidator',
+    '\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip',
+    '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector',
+    '\Microsoft\Windows\Autochk\Proxy',
+]
 prescindible = true
 
 [[ajuste]]

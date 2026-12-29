@@ -58,10 +58,18 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           & $iscc "/DVersion=$env:VERSION" installer.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Sign the release manifest
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          node scripts/sign-release.mjs --out target/release-assets \
+            target/release/brickslap.exe target/installer/Brickslap-Setup.exe
       - name: Publish the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "v$VERSION" target/release/brickslap.exe target/installer/Brickslap-Setup.exe \
+            target/release-assets/SHA256SUMS.txt target/release-assets/SHA256SUMS.sig \
             --target "$GITHUB_SHA" --title "Brickslap $VERSION" --generate-notes

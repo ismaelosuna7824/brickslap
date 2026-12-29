@@ -1,8 +1,8 @@
 id = "ia"
 nombre = "Windows AI"
 original = "Windows AI components"
-descripcion = "Recall and the models Windows keeps ready."
-nota = "AI features in Paint, Photos and other Windows apps may stop working."
+descripcion = "Recall, Copilot, Click to Do, and AI features in Paint, Notepad and Edge."
+nota = "AI features in those apps stop working. Windows AI components and Recall are hidden or disabled."
 servicios = ["WSAIFabricSvc"]
 prescindible = true
 
@@ -10,3 +10,156 @@ prescindible = true
 clave = 'SOFTWARE\Policies\Microsoft\Windows\WindowsAI'
 nombre = "DisableAIDataAnalysis"
 valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\WindowsAI'
+nombre = "AllowRecallEnablement"
+valor = 0
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\WindowsAI'
+nombre = "TurnOffSavingSnapshots"
+valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\WindowsAI'
+nombre = "DisableClickToDo"
+valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot'
+nombre = "TurnOffWindowsCopilot"
+valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\WindowsNotepad'
+nombre = "DisableAIFeatures"
+valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'
+nombre = "DisableCocreator"
+valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'
+nombre = "DisableGenerativeFill"
+valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'
+nombre = "DisableImageCreator"
+valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'
+nombre = "DisableGenerativeErase"
+valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'
+nombre = "DisableRemoveBackground"
+valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Edge'
+nombre = "CopilotCDPPageContext"
+valor = 0
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Edge'
+nombre = "CopilotPageContext"
+valor = 0
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Edge'
+nombre = "HubsSidebarEnabled"
+valor = 0
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Edge'
+nombre = "Microsoft365CopilotChatIconEnabled"
+valor = 0
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Edge'
+nombre = "EdgeEntraCopilotPageContext"
+valor = 0
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Edge'
+nombre = "EdgeHistoryAISearchEnabled"
+valor = 0
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Edge'
+nombre = "ComposeInlineEnabled"
+valor = 0
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Edge'
+nombre = "NewTabPageBingChatEnabled"
+valor = 0
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Edge'
+nombre = "BuiltInAIAPIsEnabled"
+valor = 0
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Edge'
+nombre = "AIGenThemesEnabled"
+valor = 0
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Edge'
+nombre = "ShareBrowsingHistoryWithCopilotSearchAllowed"
+valor = 0
+
+[[ajuste]]
+clave = 'Software\Policies\Microsoft\Windows\WindowsAI'
+nombre = "DisableAIDataAnalysis"
+valor = 1
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Policies\Microsoft\Windows\WindowsAI'
+nombre = "DisableClickToDo"
+valor = 1
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Policies\Microsoft\Windows\WindowsCopilot'
+nombre = "TurnOffWindowsCopilot"
+valor = 1
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+nombre = "ShowCopilotButton"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+nombre = "CopilotPWAPin"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+nombre = "TaskbarCompanion"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+nombre = "ShowCopilotNudges"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+nombre = "RecallPin"
+valor = 0
+usuario = true

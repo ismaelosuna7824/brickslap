@@ -9,7 +9,9 @@ use crate::registro::{self, Registro, Valor, ancho};
 use crate::{Programa, procesos};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use std::{fs, io};
@@ -20,6 +22,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Registry::REG_DWORD;
 use windows_sys::Win32::System::Services::*;
 use windows_sys::Win32::System::SystemServices::SERVICE_USERSERVICE_INSTANCE;
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows_sys::Win32::UI::Shell::{
     SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
@@ -31,8 +34,30 @@ pub const ARGUMENTO: &str = "--admin";
 const SEGUIR: &str = "seguir";
 /// Las políticas y las novedades que Windows activa de a poco. La copia con permiso no escribe en
 /// ningún otro lado.
-const PERMITIDAS: &[&str] =
-    &[r"SOFTWARE\Policies\", r"SYSTEM\CurrentControlSet\Control\FeatureManagement\Overrides\8\"];
+const PERMITIDAS: &[&str] = &[
+    r"SOFTWARE\Policies\",
+    r"SYSTEM\CurrentControlSet\Control\FeatureManagement\Overrides\8\",
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint",
+];
+
+/// Lo que puede cambiar una pieza en la configuración del usuario: políticas y preferencias de
+/// Explorer, sugerencias y notificaciones. Nada de arranque ni de asociaciones de archivos.
+const PERMITIDAS_USUARIO: &[&str] = &[
+    r"Software\Policies\Microsoft\Windows\",
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+    r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+    r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager",
+    r"Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement",
+    r"Software\Microsoft\Windows\CurrentVersion\SearchSettings",
+    r"Software\Microsoft\Windows\CurrentVersion\SystemSettings\AccountNotifications",
+    r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\",
+    r"Software\Microsoft\Windows\CurrentVersion\Mobility",
+    r"Software\Microsoft\Windows\CurrentVersion\CDP",
+    r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo",
+    r"Software\Microsoft\Windows\CurrentVersion\Privacy",
+    r"Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}",
+    r"Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}",
+];
 
 /// Lo que Windows mira antes de abrir un .exe. Solo tocamos `Debugger`, para cambiar el
 /// programa por otro.
@@ -40,6 +65,13 @@ const IFEO: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Exe
 
 pub(crate) fn clave_ifeo(exe: &str) -> String {
     format!(r"{IFEO}\{exe}")
+}
+/// Un nombre de tarea programada de Windows, con su carpeta.
+pub(crate) fn tarea_valida(nombre: &str) -> bool {
+    nombre.starts_with('\\')
+        && nombre.len() <= 512
+        && nombre.len() > 1
+        && !nombre.contains(['"', '=', '\n', '\r', '\0'])
 }
 
 /// Un nombre de .exe que tiene sentido en IFEO y que Windows no necesita para arrancar.
@@ -228,13 +260,16 @@ impl Antes {
     }
 }
 
-/// Un número de la configuración del equipo y el valor que queremos.
+/// Un número de la configuración de Windows y el valor que queremos. Con `usuario` va a
+/// `HKEY_CURRENT_USER`; sin él, al equipo.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ajuste {
     pub clave: String,
     pub nombre: String,
     pub valor: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub usuario: bool,
 }
 
 impl Ajuste {
@@ -242,8 +277,13 @@ impl Ajuste {
         let empieza = |rama: &&str| {
             self.clave.get(..rama.len()).is_some_and(|inicio| inicio.eq_ignore_ascii_case(rama))
         };
-        PERMITIDAS.iter().any(empieza)
+        let permitidas = match self.usuario {
+            true => PERMITIDAS_USUARIO,
+            false => PERMITIDAS,
+        };
+        permitidas.iter().any(empieza)
             && !self.clave.contains(['"', '=', '\n'])
+            && !self.nombre.is_empty()
             && !self.nombre.contains(['"', '=', '\n'])
     }
 }
@@ -263,6 +303,14 @@ pub struct IfeoAntes {
     pub despues: String,
 }
 
+/// Cómo estaba una tarea programada antes de apagarla.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TareaAntes {
+    pub nombre: String,
+    pub antes: bool,
+    pub despues: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Orden {
     Apagar(String),
@@ -271,6 +319,8 @@ pub enum Orden {
     Devolver(AjusteAntes),
     Ifeo { exe: String, antes: Option<String>, despues: String },
     DevolverIfeo(IfeoAntes),
+    Tarea { nombre: String, antes: bool, despues: bool },
+    DevolverTarea(TareaAntes),
 }
 
 fn hexadecimal(texto: &str) -> String {
@@ -322,6 +372,17 @@ impl Orden {
                     codificar(Some(&a.despues))
                 )
             }
+            Self::Tarea { nombre, antes, despues } => {
+                format!("tarea={}={}={}", u8::from(*antes), u8::from(*despues), hexadecimal(nombre))
+            }
+            Self::DevolverTarea(a) => {
+                format!(
+                    "devolver-tarea={}={}={}",
+                    u8::from(a.antes),
+                    u8::from(a.despues),
+                    hexadecimal(&a.nombre)
+                )
+            }
         }
     }
 
@@ -331,7 +392,7 @@ impl Orden {
             let mut partes = texto.splitn(3, '=');
             let valor = partes.next()?.parse().ok()?;
             let nombre = partes.next()?.to_owned();
-            Some(Ajuste { valor, nombre, clave: partes.next()?.to_owned() })
+            Some(Ajuste { valor, nombre, clave: partes.next()?.to_owned(), usuario: false })
         };
         let leer = || {
             let (que, resto) = texto.split_once('=')?;
@@ -351,6 +412,30 @@ impl Orden {
                     let (antes, resto) = resto.split_once('=')?;
                     let antes = if antes == "-" { None } else { Some(antes.parse().ok()?) };
                     Self::Devolver(AjusteAntes { ajuste: ajuste(resto)?, antes })
+                }
+                "tarea" | "devolver-tarea" => {
+                    let mut partes = resto.splitn(3, '=');
+                    let antes = match partes.next()? {
+                        "0" => false,
+                        "1" => true,
+                        _ => return None,
+                    };
+                    let despues = match partes.next()? {
+                        "0" => false,
+                        "1" => true,
+                        _ => return None,
+                    };
+                    let nombre = un_hexadecimal(partes.next()?)?;
+                    let tarea = TareaAntes { nombre, antes, despues };
+                    if que == "tarea" {
+                        Self::Tarea {
+                            nombre: tarea.nombre,
+                            antes: tarea.antes,
+                            despues: tarea.despues,
+                        }
+                    } else {
+                        Self::DevolverTarea(tarea)
+                    }
                 }
                 "ifeo" | "devolver-ifeo" => {
                     let mut partes = resto.splitn(3, '=');
@@ -376,6 +461,8 @@ impl Orden {
             Self::Ajustar(a) | Self::Devolver(AjusteAntes { ajuste: a, .. }) => a.permitido(),
             Self::Ifeo { exe, despues, .. } => exe_valido(exe) && !despues.is_empty(),
             Self::DevolverIfeo(a) => exe_valido(&a.exe) && !a.despues.is_empty(),
+            Self::Tarea { nombre, .. } => tarea_valida(nombre),
+            Self::DevolverTarea(a) => tarea_valida(&a.nombre),
         };
         if permitida { Ok(orden) } else { Err(io::ErrorKind::PermissionDenied.into()) }
     }
@@ -435,7 +522,59 @@ impl Orden {
                     despues: a.despues.clone(),
                 })
             }
+            Self::Tarea { nombre, antes, despues } => {
+                if consultar_tarea(nombre)? != Some(*antes) {
+                    return Err(io::Error::other(format!(
+                        "Another program changed the {nombre} task."
+                    )));
+                }
+                cambiar_tarea(nombre, *despues)?;
+                Ok(Self::DevolverTarea(TareaAntes {
+                    nombre: nombre.clone(),
+                    antes: *antes,
+                    despues: *despues,
+                }))
+            }
+            Self::DevolverTarea(a) => {
+                if consultar_tarea(&a.nombre)? == Some(a.despues) {
+                    cambiar_tarea(&a.nombre, a.antes)?;
+                }
+                Ok(Self::Tarea { nombre: a.nombre.clone(), antes: a.antes, despues: a.despues })
+            }
         }
+    }
+}
+
+/// `Some(activa)` si la tarea existe; `None` si no está o no se puede leer.
+fn consultar_tarea(nombre: &str) -> io::Result<Option<bool>> {
+    let salida = Command::new("schtasks")
+        .args(["/Query", "/TN", nombre, "/XML"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .output()?;
+    if !salida.status.success() {
+        return Ok(None);
+    }
+    let texto = String::from_utf8_lossy(&salida.stdout);
+    Ok(Some(!texto.contains("<Enabled>false</Enabled>")))
+}
+
+fn cambiar_tarea(nombre: &str, activa: bool) -> io::Result<()> {
+    let accion = match activa {
+        true => "/Enable",
+        false => "/Disable",
+    };
+    let salida = Command::new("schtasks")
+        .args(["/Change", "/TN", nombre, accion])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .output()?;
+    if salida.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "Windows wouldn't change the {nombre} task. Administrator permission may be needed."
+        )))
     }
 }
 
@@ -447,6 +586,7 @@ const PERMISOS: u32 = SERVICE_QUERY_CONFIG
     | SERVICE_STOP;
 
 fn leer_ajuste(ajuste: &Ajuste) -> io::Result<Option<u32>> {
+    debug_assert!(!ajuste.usuario, "los ajustes del usuario van por Respaldo");
     let Some(valor) = Registro::equipo().leer(&ajuste.clave, &ajuste.nombre)? else {
         return Ok(None);
     };
@@ -457,6 +597,7 @@ fn leer_ajuste(ajuste: &Ajuste) -> io::Result<Option<u32>> {
 }
 
 fn escribir_ajuste(ajuste: &Ajuste, valor: Option<u32>) -> io::Result<()> {
+    debug_assert!(!ajuste.usuario, "los ajustes del usuario van por Respaldo");
     let equipo = Registro::equipo();
     match valor {
         Some(valor) => {
@@ -490,6 +631,12 @@ pub trait Control: Send + Sync {
     fn despedir(&self, programa: &Programa) -> io::Result<()>;
     /// El Debugger de IFEO de un .exe, si hay uno. Falla si otro programa ya lo controla.
     fn consultar_ifeo(&self, exe: &str) -> io::Result<Option<String>>;
+    /// `Some(activa)` si la tarea programada existe.
+    fn consultar_tarea(&self, nombre: &str) -> io::Result<Option<bool>>;
+    /// Si la barra de tareas de Explorer sigue a la vista.
+    fn barra_visible(&self) -> io::Result<bool>;
+    /// Si el lanzador de IFEO está copiado en Program Files.
+    fn trigger_presente(&self) -> bool;
 }
 
 /// El de verdad: consulta sin permisos y pide administrador para cambiar.
@@ -541,6 +688,18 @@ impl Control for ConPermiso {
     }
     fn consultar_ifeo(&self, exe: &str) -> io::Result<Option<String>> {
         leer_ifeo(exe)
+    }
+
+    fn consultar_tarea(&self, nombre: &str) -> io::Result<Option<bool>> {
+        consultar_tarea(nombre)
+    }
+
+    fn barra_visible(&self) -> io::Result<bool> {
+        procesos::barra_visible()
+    }
+
+    fn trigger_presente(&self) -> bool {
+        ruta_trigger().is_ok_and(|ruta| ruta.exists())
     }
 
     fn dependientes(&self, nombre: &str) -> io::Result<Vec<String>> {
@@ -887,6 +1046,7 @@ mod pruebas {
         let antes = Antes { nombre: "Steam = Client Service".into(), inicio: 3, corriendo: true };
         let ajuste = Ajuste {
             clave: r"SOFTWARE\Policies\Microsoft\Dsh".into(),
+            usuario: false,
             nombre: "AllowNewsAndInterests".into(),
             valor: 0,
         };

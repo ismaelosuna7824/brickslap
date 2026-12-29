@@ -13,6 +13,9 @@ pub(crate) const INCLUIDOS: &[&str] = &[
     include_str!("../connectors/everything.toml"),
     include_str!("../connectors/smooth.toml"),
     include_str!("../connectors/argus.toml"),
+    include_str!("../connectors/procexp.toml"),
+    include_str!("../connectors/cairo.toml"),
+    include_str!("../connectors/explorerpp.toml"),
 ];
 const RUTA: &str = "{ruta}";
 

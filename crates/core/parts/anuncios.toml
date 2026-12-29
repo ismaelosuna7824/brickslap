@@ -1,0 +1,201 @@
+id = "anuncios"
+nombre = "Ads and suggestions"
+original = "Windows ads and suggestions"
+descripcion = "Recommendations in Start, tips, Settings suggestions, Store suggestions and Bing in search."
+nota = "Some suggestions stay until you restart or sign in again. Bing web results stay off even after the Windows search box changes."
+prescindible = true
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\CloudContent'
+nombre = "DisableWindowsConsumerFeatures"
+valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\CloudContent'
+nombre = "DisableConsumerAccountStateContent"
+valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\CloudContent'
+nombre = "DisableSoftLanding"
+valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\CloudContent'
+nombre = "DisableCloudOptimizedContent"
+valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\CloudContent'
+nombre = "DisableGetStarted"
+valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\Explorer'
+nombre = "HideRecommendedPersonalizedSites"
+valor = 1
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\Windows Search'
+nombre = "AllowCloudSearch"
+valor = 0
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\Windows Search'
+nombre = "AllowCortana"
+valor = 0
+
+[[ajuste]]
+clave = 'SOFTWARE\Policies\Microsoft\Windows\Windows Search'
+nombre = "CortanaConsent"
+valor = 0
+
+[[ajuste]]
+clave = 'Software\Policies\Microsoft\Windows\Explorer'
+nombre = "DisableSearchBoxSuggestions"
+valor = 1
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Policies\Microsoft\Windows\Explorer'
+nombre = "HideRecommendedSection"
+valor = 1
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+nombre = "Start_IrisRecommendations"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+nombre = "Start_AccountNotifications"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+nombre = "ShowSyncProviderNotifications"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+nombre = "Start_TrackProgs"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+nombre = "SubscribedContent-310093Enabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+nombre = "SubscribedContent-338388Enabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+nombre = "SystemPaneSuggestionsEnabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+nombre = "SubscribedContent-338389Enabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+nombre = "SoftLandingEnabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+nombre = "SubscribedContent-338393Enabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+nombre = "SubscribedContent-353694Enabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+nombre = "SubscribedContent-353696Enabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+nombre = "SubscribedContent-353698Enabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+nombre = "SilentInstalledAppsEnabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+nombre = "PreInstalledAppsEnabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+nombre = "OemPreInstalledAppsEnabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\SystemSettings\AccountNotifications'
+nombre = "EnableAccountNotifications"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement'
+nombre = "ScoobeSystemSettingEnabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\SearchSettings'
+nombre = "IsStoreSuggestionsEnabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested'
+nombre = "Enabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.BackupReminder'
+nombre = "Enabled"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\Mobility'
+nombre = "OptedIn"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\CDP'
+nombre = "EnablePromotionalAppsForShare"
+valor = 0
+usuario = true

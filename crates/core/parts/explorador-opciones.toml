@@ -1,0 +1,30 @@
+id = "explorador-opciones"
+nombre = "File Explorer extras"
+original = "File Explorer extras"
+descripcion = "Home and Gallery in the sidebar, hidden file extensions, and opens to Home instead of This PC."
+nota = "Changes how File Explorer looks in this Windows account. It keeps being your file manager."
+prescindible = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+nombre = "HideFileExt"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+nombre = "LaunchTo"
+valor = 1
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}'
+nombre = "System.IsPinnedToNameSpaceTree"
+valor = 0
+usuario = true
+
+[[ajuste]]
+clave = 'Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}'
+nombre = "System.IsPinnedToNameSpaceTree"
+valor = 0
+usuario = true

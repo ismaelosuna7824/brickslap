@@ -1,0 +1,14 @@
+id = "procexp"
+pieza = "taskmgr"
+nombre = "Process Explorer"
+descripcion = "Sysinternals' process and handle viewer. Free."
+sitio = "https://learn.microsoft.com/en-us/sysinternals/downloads/process-explorer"
+winget = "Microsoft.Sysinternals.ProcessExplorer"
+programa = [
+    '%LOCALAPPDATA%\Microsoft\WinGet\Links\procexp.exe',
+    '%ProgramFiles%\SysinternalsSuite\procexp64.exe',
+    '%ProgramFiles%\SysinternalsSuite\procexp.exe',
+    '%ProgramFiles%\Process Explorer\procexp64.exe',
+    '%ProgramFiles%\Process Explorer\procexp.exe',
+]
+procesos = ["procexp64.exe", "procexp.exe"]
