@@ -4,7 +4,7 @@
 //! La app nunca corre elevada. Para cambiar algo abre una copia suya con permiso
 //! (`--admin orden…`) que hace solo eso y termina.
 
-use crate::conector::entre_comillas;
+use crate::conector::{self, entre_comillas};
 use crate::registro::{Registro, Valor, ancho};
 use crate::{Programa, procesos};
 use serde::{Deserialize, Serialize};
@@ -323,6 +323,8 @@ pub trait Control: Send + Sync {
     fn refrescar_barra(&self);
     /// Lo abre si ninguno de sus procesos está abierto.
     fn abrir(&self, programa: &Programa) -> io::Result<()>;
+    /// Le pide que se cierre o, si no sabe hacerlo, termina sus procesos.
+    fn despedir(&self, programa: &Programa) -> io::Result<()>;
 }
 
 /// El de verdad: consulta sin permisos y pide administrador para cambiar.
@@ -364,6 +366,13 @@ impl Control for ConPermiso {
             return Ok(());
         }
         procesos::abrir(&programa.ruta, &entre_comillas(&programa.argumentos, ""))
+    }
+
+    fn despedir(&self, programa: &Programa) -> io::Result<()> {
+        if programa.cerrar.is_empty() || !conector::existe(&programa.ruta) {
+            return self.cerrar(&programa.procesos, &[]);
+        }
+        procesos::abrir(&programa.ruta, &entre_comillas(&programa.cerrar, ""))
     }
 
     fn dependientes(&self, nombre: &str) -> io::Result<Vec<String>> {

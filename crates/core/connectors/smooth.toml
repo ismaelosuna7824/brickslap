@@ -1,0 +1,8 @@
+id = "smooth"
+pieza = "barra"
+nombre = "Smooth"
+descripcion = "A floating glass bar with Start and search. Windows 11. Free and open source."
+sitio = "https://github.com/fursonek/smooth"
+programa = ['%LOCALAPPDATA%\Programs\Smooth\smooth.exe']
+# Si se termina su proceso cree que falló y se vuelve a abrir. Así devuelve la barra de Windows.
+cerrar = ["--quit"]

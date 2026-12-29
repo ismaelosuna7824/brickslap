@@ -1,0 +1,11 @@
+id = "barra"
+nombre = "Taskbar"
+original = "Windows taskbar"
+descripcion = "Use another taskbar and keep the Windows desktop."
+nota = "explorer.exe stays open, because it also draws the desktop and the new bar relies on it. The new bar is the one that hides the Windows one, so choose an app made for that."
+
+[[funcion]]
+id = "barra"
+nombre = "Use as taskbar"
+detalle = "Opens now and every time you sign in."
+accion = "barra"

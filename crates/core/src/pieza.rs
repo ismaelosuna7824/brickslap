@@ -9,6 +9,7 @@ use std::{fs, io};
 
 pub(crate) const INCLUIDAS: &[&str] = &[
     include_str!("../parts/explorador.toml"),
+    include_str!("../parts/barra.toml"),
     include_str!("../parts/escritorio.toml"),
     include_str!("../parts/busqueda.toml"),
     include_str!("../parts/widgets.toml"),
@@ -84,6 +85,8 @@ pub enum Accion {
     Carpetas,
     /// El atajo Win + E.
     WinE,
+    /// Solo la barra de tareas: el reemplazo queda abierto junto al escritorio de Windows.
+    Barra,
     /// Escritorio, barra de tareas e Inicio: lo que Windows abre al iniciar sesión.
     Escritorio,
 }

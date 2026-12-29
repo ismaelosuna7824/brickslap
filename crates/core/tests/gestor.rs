@@ -30,6 +30,7 @@ struct Servicios {
     ajustes: Mutex<BTreeMap<String, u32>>,
     permisos: AtomicUsize,
     abiertos: Mutex<Vec<String>>,
+    despedidos: Mutex<Vec<String>>,
     sin_permiso: AtomicBool,
 }
 
@@ -58,6 +59,12 @@ impl Control for Falsos {
 
     fn abrir(&self, programa: &Programa) -> io::Result<()> {
         self.0.abiertos.lock().unwrap().push(programa.nombre.clone());
+        Ok(())
+    }
+
+    fn despedir(&self, programa: &Programa) -> io::Result<()> {
+        let orden = format!("{} {}", programa.nombre, programa.cerrar.join(" "));
+        self.0.despedidos.lock().unwrap().push(orden.trim_end().into());
         Ok(())
     }
 
@@ -446,6 +453,33 @@ fn las_piezas_no_se_pisan_y_comparten_un_permiso() {
 }
 
 #[test]
+fn otra_barra_se_abre_y_al_volver_se_cierra() {
+    let prueba = Prueba::nueva("barra");
+    // El mismo programa que el conector incluido, elegido a mano: hereda cómo se cierra.
+    let smooth = prueba.programa("barra", "Smooth");
+    let otra = prueba.programa("barra", "otra");
+    let barra = opciones(&["barra"], false);
+    let abiertos = || prueba.servicios.0.abiertos.lock().unwrap().clone();
+    let despedidos = || prueba.servicios.0.despedidos.lock().unwrap().clone();
+
+    prueba.poner("barra", Some(&smooth), &barra).unwrap();
+    assert_eq!(prueba.permisos(), 0);
+    assert_eq!(abiertos(), ["Smooth"]);
+    assert!(prueba.texto(RUN, "Brickslap barra").unwrap().contains("Smooth.exe"));
+    // Repararla no la cierra.
+    prueba.poner("barra", Some(&smooth), &barra).unwrap();
+    assert!(despedidos().is_empty());
+
+    prueba.poner("barra", Some(&otra), &barra).unwrap();
+    assert_eq!(despedidos(), ["Smooth --quit"]);
+    assert_eq!(abiertos().last().unwrap(), "otra");
+
+    prueba.sacar("barra").unwrap();
+    assert_eq!(despedidos(), ["Smooth --quit", "otra"]);
+    assert!(prueba.limpio());
+}
+
+#[test]
 fn un_reemplazo_residente_lo_inicia_windows() {
     let prueba = Prueba::nueva("residente");
     let conector = prueba.programa("busqueda", "buscador");
@@ -563,7 +597,7 @@ fn un_archivo_roto_no_tapa_a_los_demas() {
     let piezas: Vec<_> = catalogo.piezas.iter().map(|p| p.id.as_str()).collect();
     let conectores: Vec<_> = catalogo.conectores.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(piezas.last(), Some(&"d"), "{piezas:?}");
-    assert_eq!(conectores, ["files", "everything", "explorador-bueno"]);
+    assert_eq!(conectores, ["files", "everything", "smooth", "explorador-bueno"]);
     assert_eq!(catalogo.errores.len(), 5, "{:?}", catalogo.errores);
 }
 

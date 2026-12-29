@@ -68,6 +68,8 @@ pub struct Programa {
     pub aumid: Option<String>,
     /// Nunca vacío; el principal primero.
     pub procesos: Vec<String>,
+    #[serde(default)]
+    pub cerrar: Vec<String>,
     pub residente: bool,
 }
 
@@ -94,6 +96,9 @@ pub struct Activo {
     /// El ícono de la barra de tareas que cambiamos.
     #[serde(default)]
     pub icono: Option<CambioDeIcono>,
+    /// Si el reemplazo quedó abierto por nosotros y hay que cerrarlo al sacarlo.
+    #[serde(default)]
+    pub abierto: bool,
     /// Bytes que usaba la pieza antes de apagarla.
     pub memoria_antes: usize,
     /// Cuándo se cambió la configuración del equipo, en segundos desde 1970: vale por completo
@@ -139,6 +144,7 @@ struct Destino {
     procesos: Vec<String>,
     ventanas: Vec<String>,
     icono: bool,
+    abrir: bool,
 }
 
 /// Aplica cada cambio en la configuración de Windows y termina: nada nuestro queda abierto.
@@ -295,22 +301,20 @@ impl Gestor {
             destino.funciones.insert(funcion.id.clone());
             destino.ajustes.extend(funcion.ajustes.iter().cloned());
             destino.icono |= funcion.accion == Accion::Icono;
+            destino.abrir |= funcion.accion == Accion::Barra;
             destino.escrituras.extend(match funcion.accion {
                 Accion::Carpetas => self.abrir_carpetas(pieza, conector, &programa.ruta)?,
                 Accion::Icono => abrir_inicio(ICONO, programa),
                 Accion::WinE => abrir_inicio(WIN_E, programa),
                 Accion::Escritorio => vec![usar_de_escritorio(programa)?],
+                Accion::Barra => vec![abrir_con_windows(&pieza.id, programa)],
             });
         }
         if !destino.funciones.is_empty() {
             destino.ventanas = pieza.ventanas.clone();
         }
         if let Some(programa) = programa.as_ref().filter(|p| p.residente && apagada) {
-            destino.escrituras.push(escritura(
-                INICIO,
-                &format!("Brickslap {}", pieza.id),
-                &comando(&programa.ruta, &programa.argumentos, ""),
-            ));
+            destino.escrituras.push(abrir_con_windows(&pieza.id, programa));
         }
         destino.programa = programa;
         Ok(destino)
@@ -327,13 +331,17 @@ impl Gestor {
         let mut estado = self.estado()?;
         let previo = estado.clone();
         let mut ordenes = Vec::new();
+        let mut salientes = Vec::new();
         for destino in &destinos {
             let antes = estado.activos.remove(&destino.id).unwrap_or_default();
+            let sigue = destino.abrir && destino.programa == antes.programa;
+            salientes.push(antes.programa.clone().filter(|_| antes.abierto && !sigue));
             antes.respaldo.revertir(&self.registro)?;
             let mut activo = Activo {
                 programa: destino.programa.clone(),
                 funciones: destino.funciones.clone(),
                 apagada: destino.apagada,
+                abierto: destino.abrir,
                 respaldo: Respaldo::default(),
                 memoria_antes: match (destino.apagada, antes.apagada) {
                     (true, false) => self.memoria(&destino.servicios, &destino.procesos)?,
@@ -362,7 +370,7 @@ impl Gestor {
         }
 
         let mut resultado = Ok(());
-        for destino in destinos {
+        for (destino, saliente) in destinos.into_iter().zip(salientes) {
             let activo = estado.activos.get_mut(&destino.id).expect("recién puesta");
             activo.respaldo = Respaldo::tomar(&self.registro, destino.escrituras)?;
             // Lo que ya no se usa del equipo se devolvió recién; no hace falta recordarlo.
@@ -389,16 +397,19 @@ impl Gestor {
                 activo.respaldo.revertir(&self.registro)?;
                 activo.respaldo = Respaldo::default();
                 activo.funciones.clear();
+                activo.abierto = false;
                 resultado = Err(error);
                 continue;
             }
             self.cambiar_icono(&mut estado, &destino.id, destino.icono)?;
             let activo = estado.activos.get_mut(&destino.id).expect("recién puesta");
             self.sistema.cerrar(&destino.procesos, &destino.ventanas)?;
+            if let Some(programa) = saliente {
+                self.sistema.despedir(&programa)?;
+            }
             // Para no esperar al próximo inicio de sesión.
             if let Some(programa) = &activo.programa
-                && programa.residente
-                && activo.apagada
+                && (activo.abierto || programa.residente && activo.apagada)
             {
                 self.sistema.abrir(programa)?;
             }
@@ -612,8 +623,15 @@ fn encontrar(conector: &Conector) -> io::Result<Programa> {
         argumentos: conector.abrir_inicio.clone(),
         aumid: conector.aumid.clone(),
         procesos,
+        cerrar: conector.cerrar.clone(),
         residente: conector.residente,
     })
+}
+
+/// Windows lo abre cada vez que se inicia sesión.
+fn abrir_con_windows(pieza: &str, programa: &Programa) -> Escritura {
+    let abrir = comando(&programa.ruta, &programa.argumentos, "");
+    escritura(INICIO, &format!("Brickslap {pieza}"), &abrir)
 }
 
 fn abrir_inicio(verbo: &str, programa: &Programa) -> Vec<Escritura> {

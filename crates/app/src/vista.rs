@@ -1009,6 +1009,7 @@ impl Vista {
                     Accion::Icono => IconName::MousePointerClick,
                     Accion::WinE => IconName::Keyboard,
                     Accion::Escritorio => IconName::Monitor,
+                    Accion::Barra => IconName::PanelBottom,
                 };
                 let (pieza, id) = (pieza.clone(), funcion.id.clone());
                 fila()
@@ -1669,6 +1670,7 @@ fn icono(pieza: &Pieza) -> IconName {
         "explorador" => IconName::Folder,
         "busqueda" => IconName::Search,
         "escritorio" => IconName::Monitor,
+        "barra" => IconName::PanelBottom,
         "widgets" => IconName::LayoutDashboard,
         "telemetria" => IconName::Eye,
         "edge" => IconName::Globe,

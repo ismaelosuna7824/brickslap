@@ -8,8 +8,11 @@ use std::process::{Command, Stdio};
 use std::{fs, io};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-pub(crate) const INCLUIDOS: &[&str] =
-    &[include_str!("../connectors/files.toml"), include_str!("../connectors/everything.toml")];
+pub(crate) const INCLUIDOS: &[&str] = &[
+    include_str!("../connectors/files.toml"),
+    include_str!("../connectors/everything.toml"),
+    include_str!("../connectors/smooth.toml"),
+];
 const RUTA: &str = "{ruta}";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +43,9 @@ pub struct Conector {
     /// Argumentos para abrirlo sin carpeta: con Win + E o al iniciar sesión.
     #[serde(default)]
     pub abrir_inicio: Vec<String>,
+    /// Argumentos para pedirle que se cierre. Sin ellos se terminan sus procesos.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cerrar: Vec<String>,
     /// Si tiene que estar siempre abierto; Windows lo abre al iniciar sesión.
     #[serde(default)]
     pub residente: bool,
@@ -54,7 +60,8 @@ impl Conector {
         if conector.id.is_empty() || conector.nombre.trim().is_empty() {
             return Err("id or nombre is missing".into());
         }
-        if conector.abrir_carpeta.iter().chain(&conector.abrir_inicio).any(|a| a.contains('"')) {
+        let Self { abrir_carpeta, abrir_inicio, cerrar, .. } = &conector;
+        if abrir_carpeta.iter().chain(abrir_inicio).chain(cerrar).any(|a| a.contains('"')) {
             return Err("arguments can't contain quotes: they are added automatically".into());
         }
         Ok(conector)
@@ -158,6 +165,12 @@ pub(crate) fn agregar(
             !existentes.iter().any(|c| c.id == *id) && !carpeta.join(format!("{id}.toml")).exists()
         })
         .expect("siempre hay un número libre");
+    // Un programa conocido se abre y se cierra igual aunque esté en otra carpeta.
+    let conocido = existentes.iter().find(|c| {
+        let suyo =
+            |p: &String| p.rsplit('\\').next().is_some_and(|n| n.eq_ignore_ascii_case(&archivo));
+        c.pieza == pieza.id && c.archivo.is_none() && c.programa.iter().any(suyo)
+    });
     let conector = Conector {
         id: id.clone(),
         pieza: pieza.id.clone(),
@@ -169,7 +182,8 @@ pub(crate) fn agregar(
         aumid: None,
         procesos: Vec::new(),
         abrir_carpeta: vec![RUTA.into()],
-        abrir_inicio: Vec::new(),
+        abrir_inicio: conocido.map(|c| c.abrir_inicio.clone()).unwrap_or_default(),
+        cerrar: conocido.map(|c| c.cerrar.clone()).unwrap_or_default(),
         // Sin funciones que lo abran, la única forma de usarlo es que esté abierto.
         residente: pieza.funciones.is_empty(),
         archivo: None,

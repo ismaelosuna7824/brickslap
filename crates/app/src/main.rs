@@ -29,6 +29,7 @@ icon_assets!(
         Lock,
         Monitor,
         MousePointerClick,
+        PanelBottom,
         Power,
         ShieldCheck,
         Sparkles,
