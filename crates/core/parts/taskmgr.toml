@@ -1,0 +1,14 @@
+id = "taskmgr"
+nombre = "Task Manager"
+original = "Windows Task Manager"
+descripcion = "The window that opens with Ctrl + Shift + Esc."
+ejecutable = "taskmgr.exe"
+nota = "If the replacement is missing, or Windows is in safe mode, the original Task Manager opens. If the app has its own Task Manager replacement, turn it off first."
+confirmar = "Only replace Task Manager with a task manager. Windows asks for administrator permission once."
+mide = ["taskmgr.exe"]
+
+[[funcion]]
+id = "reemplazar"
+nombre = "Use as Task Manager"
+detalle = "Opens instead of taskmgr.exe, from every shortcut and menu."
+accion = "ejecutable"

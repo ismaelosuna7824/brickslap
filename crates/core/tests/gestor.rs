@@ -28,6 +28,8 @@ struct Servicios {
     estado: Mutex<BTreeMap<String, (u32, bool)>>,
     /// Nombre del ajuste → valor.
     ajustes: Mutex<BTreeMap<String, u32>>,
+    /// .exe → valor de Debugger.
+    ifeo: Mutex<BTreeMap<String, String>>,
     permisos: AtomicUsize,
     abiertos: Mutex<Vec<String>>,
     despedidos: Mutex<Vec<String>>,
@@ -68,6 +70,10 @@ impl Control for Falsos {
         Ok(())
     }
 
+    fn consultar_ifeo(&self, exe: &str) -> io::Result<Option<String>> {
+        Ok(self.0.ifeo.lock().unwrap().get(exe).cloned())
+    }
+
     fn dependientes(&self, nombre: &str) -> io::Result<Vec<String>> {
         let todos =
             [("Base", vec!["Medio", "Punta"]), ("Medio", vec!["Punta"]), ("Red", vec!["mpssvc"])];
@@ -94,6 +100,22 @@ impl Control for Falsos {
                     Some(antes) => drop(ajustes.insert(a.ajuste.nombre, antes)),
                     None => drop(ajustes.remove(&a.ajuste.nombre)),
                 },
+                Orden::Ifeo { exe, antes, despues } => {
+                    let mut ifeo = self.0.ifeo.lock().unwrap();
+                    if ifeo.get(&exe).cloned() != antes {
+                        return Err(io::Error::other("otro programa cambió IFEO"));
+                    }
+                    ifeo.insert(exe, despues);
+                }
+                Orden::DevolverIfeo(a) => {
+                    let mut ifeo = self.0.ifeo.lock().unwrap();
+                    if ifeo.get(&a.exe).cloned() == Some(a.despues) {
+                        match a.antes {
+                            Some(antes) => drop(ifeo.insert(a.exe, antes)),
+                            None => drop(ifeo.remove(&a.exe)),
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -492,6 +514,92 @@ fn un_reemplazo_residente_lo_inicia_windows() {
 }
 
 #[test]
+fn reemplaza_task_manager_por_ifeo_y_vuelve() {
+    let prueba = Prueba::nueva("taskmgr");
+    let argus = prueba.programa("taskmgr", "Argus");
+    let reemplazar = opciones(&["reemplazar"], false);
+    prueba.poner("taskmgr", Some(&argus), &reemplazar).unwrap();
+    assert_eq!(prueba.permisos(), 1);
+    let trigger = std::env::var("ProgramFiles").unwrap() + r"\Brickslap\trigger.exe";
+    let esperado = format!("\"{}\" \"{}\"", trigger, prueba.carpeta.join("Argus.exe").display());
+    assert_eq!(prueba.servicios.0.ifeo.lock().unwrap().get("taskmgr.exe"), Some(&esperado));
+    assert_eq!(prueba.problema("taskmgr"), None);
+
+    // Cambiar de reemplazo actualiza el Debugger sin perder el original.
+    let otro = prueba.programa("taskmgr", "Otro");
+    prueba.poner("taskmgr", Some(&otro), &reemplazar).unwrap();
+    assert!(prueba.servicios.0.ifeo.lock().unwrap()["taskmgr.exe"].contains("Otro.exe"));
+    assert_eq!(prueba.activo("taskmgr").unwrap().ifeo.unwrap().antes, None);
+
+    prueba.sacar("taskmgr").unwrap();
+    assert!(prueba.servicios.0.ifeo.lock().unwrap().is_empty());
+    assert!(prueba.limpio());
+}
+
+#[test]
+fn no_pisa_el_debugger_de_otro_programa() {
+    let prueba = Prueba::nueva("tarea-ajena");
+    let argus = prueba.programa("taskmgr", "Argus");
+    prueba.servicios.0.ifeo.lock().unwrap().insert("taskmgr.exe".into(), "otro-proceso".into());
+    assert!(prueba.poner("taskmgr", Some(&argus), &opciones(&["reemplazar"], false)).is_err());
+    assert_eq!(prueba.servicios.0.ifeo.lock().unwrap()["taskmgr.exe"], "otro-proceso");
+    assert!(!prueba.carpeta.join("state.json").exists());
+
+    prueba.servicios.0.ifeo.lock().unwrap().clear();
+    prueba.poner("taskmgr", Some(&argus), &opciones(&["reemplazar"], false)).unwrap();
+    prueba.servicios.0.ifeo.lock().unwrap().insert("taskmgr.exe".into(), "tercero".into());
+    assert!(prueba.problema("taskmgr").unwrap().contains("Another program"));
+    prueba.sacar("taskmgr").unwrap();
+    assert_eq!(prueba.servicios.0.ifeo.lock().unwrap()["taskmgr.exe"], "tercero");
+}
+
+#[test]
+fn cualquier_exe_de_windows_se_puede_reemplazar() {
+    let prueba = Prueba::nueva("cualquier-exe");
+    let original = prueba.carpeta.join("regedit.exe");
+    fs::write(&original, "").unwrap();
+    let id = prueba.gestor().agregar_aplicacion(&original).unwrap();
+    assert_eq!(id, "programa-regedit");
+    assert_eq!(prueba.gestor().agregar_aplicacion(&original).unwrap(), id);
+    let pieza = prueba.pieza(&id);
+    assert_eq!(pieza.ejecutable.as_deref(), Some("regedit.exe"));
+    assert_eq!(pieza.funciones[0].accion, brickslap_core::pieza::Accion::Ejecutable);
+
+    let reemplazo = prueba.programa(&id, "MiEditor");
+    prueba.poner(&id, Some(&reemplazo), &opciones(&["reemplazar"], false)).unwrap();
+    assert!(prueba.servicios.0.ifeo.lock().unwrap()["regedit.exe"].contains("MiEditor.exe"));
+    prueba.sacar(&id).unwrap();
+    assert!(prueba.servicios.0.ifeo.lock().unwrap().is_empty());
+
+    let explorer = prueba.carpeta.join("explorer.exe");
+    fs::write(&explorer, "").unwrap();
+    assert!(prueba.gestor().agregar_aplicacion(&explorer).is_err());
+    assert!(prueba.gestor().agregar_aplicacion(&prueba.carpeta.join("nada.exe")).is_err());
+}
+
+#[test]
+fn el_reg_restaura_el_debugger_de_tarea() {
+    let prueba = Prueba::nueva("reg-ifeo");
+    let argus = prueba.programa("taskmgr", "Argus");
+    prueba.poner("taskmgr", Some(&argus), &opciones(&["reemplazar"], false)).unwrap();
+    let datos = fs::read(prueba.gestor().archivo_restaurar()).unwrap();
+    let letras: Vec<u16> = datos.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+    let rama = format!(r"HKEY_CURRENT_USER\{}\", prueba.rama);
+    let texto = String::from_utf16(&letras)
+        .unwrap()
+        .replace(r"HKEY_CURRENT_USER\", &rama)
+        .replace(r"HKEY_LOCAL_MACHINE\", &rama);
+    assert!(texto.contains(r"Image File Execution Options\taskmgr.exe"));
+    let copia = prueba.carpeta.join("copia-ifeo.reg");
+    fs::write(&copia, texto.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()).unwrap();
+    let importar = Command::new("reg").arg("import").arg(&copia).output().unwrap();
+    assert!(importar.status.success());
+    let clave =
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe";
+    assert_eq!(prueba.registro().leer(clave, "Debugger").unwrap(), None);
+}
+
+#[test]
 fn cualquier_servicio_puede_ser_una_pieza() {
     let prueba = Prueba::nueva("cualquiera");
     let servicio =
@@ -597,7 +705,7 @@ fn un_archivo_roto_no_tapa_a_los_demas() {
     let piezas: Vec<_> = catalogo.piezas.iter().map(|p| p.id.as_str()).collect();
     let conectores: Vec<_> = catalogo.conectores.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(piezas.last(), Some(&"d"), "{piezas:?}");
-    assert_eq!(conectores, ["files", "everything", "smooth", "explorador-bueno"]);
+    assert_eq!(conectores, ["files", "everything", "smooth", "argus", "explorador-bueno"]);
     assert_eq!(catalogo.errores.len(), 5, "{:?}", catalogo.errores);
 }
 

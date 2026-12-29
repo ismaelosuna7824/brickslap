@@ -2,13 +2,14 @@
 
 use crate::Opciones;
 use crate::procesos;
-use crate::sistema::Ajuste;
+use crate::sistema::{self, Ajuste};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 pub(crate) const INCLUIDAS: &[&str] = &[
     include_str!("../parts/explorador.toml"),
+    include_str!("../parts/taskmgr.toml"),
     include_str!("../parts/barra.toml"),
     include_str!("../parts/escritorio.toml"),
     include_str!("../parts/busqueda.toml"),
@@ -58,6 +59,9 @@ pub struct Pieza {
     /// Lo que puede pasar a hacer el reemplazo.
     #[serde(default, rename = "funcion")]
     pub funciones: Vec<Funcion>,
+    /// El .exe de Windows que se reemplaza, si la pieza cambia uno por otro.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ejecutable: Option<String>,
     /// El archivo del usuario que la define; las incluidas no tienen.
     #[serde(skip)]
     pub archivo: Option<PathBuf>,
@@ -87,6 +91,8 @@ pub enum Accion {
     WinE,
     /// Solo la barra de tareas: el reemplazo queda abierto junto al escritorio de Windows.
     Barra,
+    /// Cualquier programa que Windows abra por su .exe, como el Administrador de tareas.
+    Ejecutable,
     /// Escritorio, barra de tareas e Inicio: lo que Windows abre al iniciar sesión.
     Escritorio,
 }
@@ -103,6 +109,11 @@ impl Pieza {
         let ajustes = pieza.funciones.iter().flat_map(|f| &f.ajustes).chain(&pieza.ajustes);
         if let Some(ajuste) = ajustes.into_iter().find(|a| !a.permitido()) {
             return Err(format!("Brickslap can't change {}", ajuste.clave));
+        }
+        if pieza.funciones.iter().any(|f| f.accion == Accion::Ejecutable)
+            && !pieza.ejecutable.as_deref().is_some_and(sistema::exe_valido)
+        {
+            return Err("ejecutable must be a .exe name Windows can start".into());
         }
         if pieza.funciones.is_empty() && !pieza.se_apaga() {
             return Err("it has no servicios, procesos or funciones".into());
@@ -128,9 +139,11 @@ impl Pieza {
         }
     }
 
-    /// Si apagarla necesita administrador.
+    /// Si apagarla o cambiarla necesita administrador.
     pub fn pide_permiso(&self) -> bool {
-        !self.servicios.is_empty() || !self.ajustes.is_empty()
+        !self.servicios.is_empty()
+            || !self.ajustes.is_empty()
+            || self.funciones.iter().any(|f| f.accion == Accion::Ejecutable)
     }
 }
 
@@ -151,6 +164,7 @@ pub(crate) fn agregar(carpeta: &Path, nombre: &str, visible: &str) -> io::Result
         ventanas: Vec::new(),
         prescindible: false,
         funciones: Vec::new(),
+        ejecutable: None,
         archivo: None,
     };
     fs::create_dir_all(carpeta)?;

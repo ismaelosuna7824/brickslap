@@ -5,14 +5,14 @@
 //! (`--admin orden…`) que hace solo eso y termina.
 
 use crate::conector::{self, entre_comillas};
-use crate::registro::{Registro, Valor, ancho};
+use crate::registro::{self, Registro, Valor, ancho};
 use crate::{Programa, procesos};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
+use std::{fs, io};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_CANCELLED, ERROR_DEPENDENT_SERVICES_RUNNING, ERROR_MORE_DATA,
     ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE, ERROR_SERVICE_REQUEST_TIMEOUT,
@@ -33,6 +33,82 @@ const SEGUIR: &str = "seguir";
 /// ningún otro lado.
 const PERMITIDAS: &[&str] =
     &[r"SOFTWARE\Policies\", r"SYSTEM\CurrentControlSet\Control\FeatureManagement\Overrides\8\"];
+
+/// Lo que Windows mira antes de abrir un .exe. Solo tocamos `Debugger`, para cambiar el
+/// programa por otro.
+const IFEO: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
+
+pub(crate) fn clave_ifeo(exe: &str) -> String {
+    format!(r"{IFEO}\{exe}")
+}
+
+/// Un nombre de .exe que tiene sentido en IFEO y que Windows no necesita para arrancar.
+pub(crate) fn exe_valido(exe: &str) -> bool {
+    let exe = exe.to_lowercase();
+    exe.len() > 4
+        && exe.len() <= 64
+        && exe.ends_with(".exe")
+        && !exe.contains(['\\', '/', '"', '=', '\n', '\r', '*', '?', '<', '>', '|'])
+        && !procesos::protegido(&exe)
+}
+
+/// El lanzador que Windows abre en lugar del .exe reemplazado. Vive en Program Files para que
+/// lo puedan abrir todas las cuentas; lo copia la copia con permiso al instalar el reemplazo.
+pub(crate) fn ruta_trigger() -> io::Result<PathBuf> {
+    let base = std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("The ProgramFiles variable is missing."))?;
+    Ok(base.join("Brickslap").join("trigger.exe"))
+}
+
+fn copiar_trigger() -> io::Result<()> {
+    let destino = ruta_trigger()?;
+    let origen = std::env::current_exe()?;
+    if let (Ok(a), Ok(b)) = (fs::metadata(&destino), fs::metadata(&origen))
+        && a.len() == b.len()
+        && a.modified().ok() >= b.modified().ok()
+    {
+        return Ok(());
+    }
+    if let Some(carpeta) = destino.parent() {
+        fs::create_dir_all(carpeta)?;
+    }
+    let temporal = destino.with_file_name("trigger.new.exe");
+    fs::copy(&origen, &temporal)?;
+    match fs::rename(&temporal, &destino) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = fs::remove_file(&temporal);
+            if destino.exists() { Ok(()) } else { Err(error) }
+        }
+    }
+}
+
+fn leer_ifeo(exe: &str) -> io::Result<Option<String>> {
+    let registro = Registro::equipo();
+    let clave = clave_ifeo(exe);
+    if registro.leer(&clave, "UseFilter")?.is_some() || !registro.subclaves(&clave)?.is_empty() {
+        return Err(io::Error::other(format!("Another program already controls how {exe} opens.")));
+    }
+    match registro.leer(&clave, "Debugger")? {
+        None => Ok(None),
+        Some(valor) => registro::texto_sz(&valor)
+            .map(Some)
+            .ok_or_else(|| io::Error::other(format!("Another program already replaces {exe}."))),
+    }
+}
+
+fn escribir_ifeo(exe: &str, valor: Option<&str>) -> io::Result<()> {
+    let registro = Registro::equipo();
+    let clave = clave_ifeo(exe);
+    match valor {
+        Some(texto) => registro.escribir(&clave, "Debugger", &Valor::texto(texto)),
+        None => {
+            registro.borrar_valor(&clave, "Debugger")?;
+            registro.borrar_si_vacia(&clave)
+        }
+    }
+}
 
 /// Los que conviene avisar antes de apagar, con el motivo. No bloquea: Windows decide si lo deja.
 const AVISOS: &[(&str, &[&str])] = &[
@@ -178,6 +254,14 @@ pub struct AjusteAntes {
     pub ajuste: Ajuste,
     pub antes: Option<u32>,
 }
+/// Cómo estaba el Debugger de un .exe antes de que lo cambiáramos.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IfeoAntes {
+    pub exe: String,
+    pub antes: Option<String>,
+    /// El valor que escribimos nosotros.
+    pub despues: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Orden {
@@ -185,6 +269,33 @@ pub enum Orden {
     Restaurar(Antes),
     Ajustar(Ajuste),
     Devolver(AjusteAntes),
+    Ifeo { exe: String, antes: Option<String>, despues: String },
+    DevolverIfeo(IfeoAntes),
+}
+
+fn hexadecimal(texto: &str) -> String {
+    texto.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn un_hexadecimal(texto: &str) -> Option<String> {
+    if !texto.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..texto.len() / 2)
+        .map(|i| u8::from_str_radix(texto.get(i * 2..i * 2 + 2)?, 16).ok())
+        .collect();
+    String::from_utf8(bytes?).ok()
+}
+
+fn codificar(texto: Option<&str>) -> String {
+    match texto {
+        None => "-".to_owned(),
+        Some(texto) => hexadecimal(texto),
+    }
+}
+
+fn decodificar(texto: &str) -> Option<Option<String>> {
+    if texto == "-" { Some(None) } else { un_hexadecimal(texto).map(Some) }
 }
 
 impl Orden {
@@ -199,6 +310,17 @@ impl Orden {
             Self::Devolver(a) => {
                 let antes = a.antes.map_or("-".to_owned(), |antes| antes.to_string());
                 format!("devolver={antes}={}", ajuste(&a.ajuste))
+            }
+            Self::Ifeo { exe, antes, despues } => {
+                format!("ifeo={exe}={}={}", codificar(antes.as_deref()), codificar(Some(despues)))
+            }
+            Self::DevolverIfeo(a) => {
+                format!(
+                    "devolver-ifeo={}={}={}",
+                    a.exe,
+                    codificar(a.antes.as_deref()),
+                    codificar(Some(&a.despues))
+                )
             }
         }
     }
@@ -230,6 +352,21 @@ impl Orden {
                     let antes = if antes == "-" { None } else { Some(antes.parse().ok()?) };
                     Self::Devolver(AjusteAntes { ajuste: ajuste(resto)?, antes })
                 }
+                "ifeo" | "devolver-ifeo" => {
+                    let mut partes = resto.splitn(3, '=');
+                    let exe = partes.next()?.to_owned();
+                    let antes = decodificar(partes.next()?)?;
+                    let despues = match decodificar(partes.next()?)? {
+                        Some(despues) => despues,
+                        None => return None,
+                    };
+                    let ifeo = IfeoAntes { exe, antes, despues };
+                    if que == "ifeo" {
+                        Self::Ifeo { exe: ifeo.exe, antes: ifeo.antes, despues: ifeo.despues }
+                    } else {
+                        Self::DevolverIfeo(ifeo)
+                    }
+                }
                 _ => return None,
             })
         };
@@ -237,6 +374,8 @@ impl Orden {
         let permitida = match &orden {
             Self::Apagar(nombre) | Self::Restaurar(Antes { nombre, .. }) => !nombre.is_empty(),
             Self::Ajustar(a) | Self::Devolver(AjusteAntes { ajuste: a, .. }) => a.permitido(),
+            Self::Ifeo { exe, despues, .. } => exe_valido(exe) && !despues.is_empty(),
+            Self::DevolverIfeo(a) => exe_valido(&a.exe) && !a.despues.is_empty(),
         };
         if permitida { Ok(orden) } else { Err(io::ErrorKind::PermissionDenied.into()) }
     }
@@ -271,6 +410,30 @@ impl Orden {
                     escribir_ajuste(ajuste, *antes)?;
                 }
                 Ok(Self::Ajustar(ajuste.clone()))
+            }
+            Self::Ifeo { exe, antes, despues } => {
+                if leer_ifeo(exe)? != *antes {
+                    return Err(io::Error::other(format!(
+                        "Another program changed how {exe} opens."
+                    )));
+                }
+                copiar_trigger()?;
+                escribir_ifeo(exe, Some(despues))?;
+                Ok(Self::DevolverIfeo(IfeoAntes {
+                    exe: exe.clone(),
+                    antes: antes.clone(),
+                    despues: despues.clone(),
+                }))
+            }
+            Self::DevolverIfeo(a) => {
+                if leer_ifeo(&a.exe)? == Some(a.despues.clone()) {
+                    escribir_ifeo(&a.exe, a.antes.as_deref())?;
+                }
+                Ok(Self::Ifeo {
+                    exe: a.exe.clone(),
+                    antes: a.antes.clone(),
+                    despues: a.despues.clone(),
+                })
             }
         }
     }
@@ -325,6 +488,8 @@ pub trait Control: Send + Sync {
     fn abrir(&self, programa: &Programa) -> io::Result<()>;
     /// Le pide que se cierre o, si no sabe hacerlo, termina sus procesos.
     fn despedir(&self, programa: &Programa) -> io::Result<()>;
+    /// El Debugger de IFEO de un .exe, si hay uno. Falla si otro programa ya lo controla.
+    fn consultar_ifeo(&self, exe: &str) -> io::Result<Option<String>>;
 }
 
 /// El de verdad: consulta sin permisos y pide administrador para cambiar.
@@ -373,6 +538,9 @@ impl Control for ConPermiso {
             return self.cerrar(&programa.procesos, &[]);
         }
         procesos::abrir(&programa.ruta, &entre_comillas(&programa.cerrar, ""))
+    }
+    fn consultar_ifeo(&self, exe: &str) -> io::Result<Option<String>> {
+        leer_ifeo(exe)
     }
 
     fn dependientes(&self, nombre: &str) -> io::Result<Vec<String>> {
@@ -722,12 +890,24 @@ mod pruebas {
             nombre: "AllowNewsAndInterests".into(),
             valor: 0,
         };
+        let ifeo = IfeoAntes {
+            exe: "taskmgr.exe".into(),
+            antes: Some(r#""C:\viejo.exe" --x"#.into()),
+            despues: r#""C:\Program Files\Brickslap\trigger.exe" "C:\Argus\argus.exe""#.into(),
+        };
         let ordenes = [
             Orden::Apagar("Con espacio".into()),
             Orden::Restaurar(antes),
             Orden::Ajustar(ajuste.clone()),
             Orden::Devolver(AjusteAntes { ajuste: ajuste.clone(), antes: None }),
             Orden::Devolver(AjusteAntes { ajuste, antes: Some(7) }),
+            Orden::Ifeo {
+                exe: ifeo.exe.clone(),
+                antes: ifeo.antes.clone(),
+                despues: ifeo.despues.clone(),
+            },
+            Orden::Ifeo { exe: "taskmgr.exe".into(), antes: None, despues: "valor".into() },
+            Orden::DevolverIfeo(ifeo),
         ];
         for orden in ordenes {
             assert_eq!(Orden::leer(&orden.escribir()).unwrap(), orden);
@@ -742,6 +922,9 @@ mod pruebas {
             "apagar",
             r"ajustar=1=Shell=SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
             r"devolver=x=1=a=SOFTWARE\Policies\b",
+            "ifeo=explorer.exe=2d=6162",
+            "ifeo=taskmgr.exe=2d=6zz",
+            "devolver-ifeo=winlogon.exe=2d=6162",
         ] {
             assert!(Orden::leer(mala).is_err(), "{mala}");
         }

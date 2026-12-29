@@ -12,6 +12,7 @@ pub(crate) const INCLUIDOS: &[&str] = &[
     include_str!("../connectors/files.toml"),
     include_str!("../connectors/everything.toml"),
     include_str!("../connectors/smooth.toml"),
+    include_str!("../connectors/argus.toml"),
 ];
 const RUTA: &str = "{ruta}";
 
@@ -147,6 +148,7 @@ pub(crate) fn agregar(
     let archivo = format!("{nombre}.exe");
     if archivo.eq_ignore_ascii_case("explorer.exe")
         || pieza.procesos.iter().any(|p| p.eq_ignore_ascii_case(&archivo))
+        || pieza.ejecutable.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(&archivo))
     {
         return Err(io::Error::other("That program is the original Windows part."));
     }

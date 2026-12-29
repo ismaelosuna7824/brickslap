@@ -393,6 +393,30 @@ impl Vista {
         );
     }
 
+    /// Pide un .exe de Windows para poder reemplazarlo por otro programa.
+    fn buscar_aplicacion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pedido = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose the Windows program to replace".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(ruta) = pedido.await??.and_then(|rutas| rutas.into_iter().next()) else {
+                return Ok(());
+            };
+            this.update_in(cx, |this, window, cx| match this.gestor.agregar_aplicacion(&ruta) {
+                Ok(id) => {
+                    this.leer();
+                    this.pagina = Pagina::Pieza(id);
+                    cx.notify();
+                }
+                Err(error) => avisar_error(error, window, cx),
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
     fn buscar_programa(&mut self, pieza: Pieza, window: &mut Window, cx: &mut Context<Self>) {
         let pedido = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -732,6 +756,17 @@ impl Vista {
                                 cx.notify();
                             })),
                     )
+                    .child(
+                        Button::new("otro-exe")
+                            .w_full()
+                            .outline()
+                            .icon(IconName::Plus)
+                            .label("Replace a program…")
+                            .disabled(!self.libre())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.buscar_aplicacion(window, cx);
+                            })),
+                    )
                     .child(self.version(cx)),
             )
     }
@@ -1010,6 +1045,7 @@ impl Vista {
                     Accion::WinE => IconName::Keyboard,
                     Accion::Escritorio => IconName::Monitor,
                     Accion::Barra => IconName::PanelBottom,
+                    Accion::Ejecutable => IconName::Activity,
                 };
                 let (pieza, id) = (pieza.clone(), funcion.id.clone());
                 fila()
@@ -1078,7 +1114,7 @@ impl Vista {
                     .into_any_element(),
             );
         }
-        let permiso = "Windows will ask for administrator permission to turn it off.";
+        let permiso = "Windows will ask for administrator permission for this change.";
         let notas = [pieza.nota.as_str(), if pieza.pide_permiso() { permiso } else { "" }];
         filas.extend(notas.into_iter().filter(|nota| !nota.is_empty()).map(|nota| {
             h_flex()
@@ -1671,6 +1707,7 @@ fn icono(pieza: &Pieza) -> IconName {
         "busqueda" => IconName::Search,
         "escritorio" => IconName::Monitor,
         "barra" => IconName::PanelBottom,
+        "taskmgr" => IconName::Activity,
         "widgets" => IconName::LayoutDashboard,
         "telemetria" => IconName::Eye,
         "edge" => IconName::Globe,

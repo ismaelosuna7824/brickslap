@@ -13,15 +13,16 @@ pub mod procesos;
 pub mod registro;
 pub mod sistema;
 mod traspaso;
+pub mod trigger;
 
 use barra::Entrada;
 use catalogo::Catalogo;
 use conector::{Conector, entre_comillas};
-use pieza::{Accion, Pieza};
+use pieza::{Accion, Funcion, Pieza};
 use procesos::Proceso;
 use registro::{Escritura, Registro, Respaldo, Valor};
 use serde::{Deserialize, Serialize};
-use sistema::{Ajuste, AjusteAntes, Antes, ConPermiso, Control, Orden, Servicio};
+use sistema::{Ajuste, AjusteAntes, Antes, ConPermiso, Control, IfeoAntes, Orden, Servicio};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -99,6 +100,9 @@ pub struct Activo {
     /// Si el reemplazo quedó abierto por nosotros y hay que cerrarlo al sacarlo.
     #[serde(default)]
     pub abierto: bool,
+    /// El programa que Windows abre en lugar del .exe original.
+    #[serde(default)]
+    pub ifeo: Option<IfeoAntes>,
     /// Bytes que usaba la pieza antes de apagarla.
     pub memoria_antes: usize,
     /// Cuándo se cambió la configuración del equipo, en segundos desde 1970: vale por completo
@@ -113,6 +117,7 @@ impl Activo {
             && self.servicios.is_empty()
             && self.ajustes.is_empty()
             && self.icono.is_none()
+            && self.ifeo.is_none()
     }
 
     pub fn opciones(&self) -> Opciones {
@@ -145,6 +150,8 @@ struct Destino {
     ventanas: Vec<String>,
     icono: bool,
     abrir: bool,
+    /// El .exe original y el `Debugger` que lo reemplaza.
+    ifeo: Option<(String, String)>,
 }
 
 /// Aplica cada cambio en la configuración de Windows y termina: nada nuestro queda abierto.
@@ -224,6 +231,74 @@ impl Gestor {
     pub fn agregar_programa(&self, pieza: &Pieza, programa: &Path) -> io::Result<String> {
         let existentes = self.catalogo().conectores;
         conector::agregar(&self.carpeta_conectores(), &existentes, pieza, programa)
+    }
+    /// Suma un .exe de Windows para poder reemplazarlo por otro programa. Devuelve el id de la
+    /// pieza; si ya había una para ese .exe, devuelve la suya.
+    pub fn agregar_aplicacion(&self, original: &Path) -> io::Result<String> {
+        let archivo = original
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| io::Error::other("Choose a Windows program (.exe)."))?
+            .to_owned();
+        if !original.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            || !conector::existe(original)
+        {
+            return Err(io::Error::other("Choose a Windows program (.exe)."));
+        }
+        if let Some(pieza) = self
+            .catalogo()
+            .piezas
+            .iter()
+            .find(|p| p.ejecutable.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(&archivo)))
+        {
+            return Ok(pieza.id.clone());
+        }
+        if procesos::protegido(&archivo) {
+            return Err(io::Error::other("Windows needs this program; it can't be replaced here."));
+        }
+        let stem = original.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let limpio: String = stem
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+            .collect();
+        let base = format!("programa-{limpio}");
+        let existentes = self.catalogo().piezas;
+        let carpeta = self.carpeta_piezas();
+        let id = (1..)
+            .map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
+            .find(|id| {
+                !existentes.iter().any(|p| p.id == *id)
+                    && !carpeta.join(format!("{id}.toml")).exists()
+            })
+            .expect("siempre hay un número libre");
+        let pieza = Pieza {
+            id: id.clone(),
+            nombre: stem,
+            original: archivo.clone(),
+            descripcion: format!("Replace {archivo} with another program."),
+            nota: "Windows asks for administrator permission once. If the replacement is missing, the original opens. Only works for programs Windows starts by this .exe.".into(),
+            confirmar: String::new(),
+            servicios: Vec::new(),
+            ajustes: Vec::new(),
+            procesos: Vec::new(),
+            mide: vec![archivo.clone()],
+            ventanas: Vec::new(),
+            prescindible: false,
+            funciones: vec![Funcion {
+                id: "reemplazar".into(),
+                nombre: "Use instead".into(),
+                detalle: format!("Opens instead of {archivo}, from every shortcut."),
+                accion: Accion::Ejecutable,
+                ajustes: Vec::new(),
+            }],
+            ejecutable: Some(archivo),
+            archivo: None,
+        };
+        fs::create_dir_all(&carpeta)?;
+        let texto = toml::to_string(&pieza).map_err(io::Error::other)?;
+        fs::write(carpeta.join(format!("{id}.toml")), texto)?;
+        Ok(id)
     }
 
     pub fn estado(&self) -> io::Result<Estado> {
@@ -308,6 +383,25 @@ impl Gestor {
                 Accion::WinE => abrir_inicio(WIN_E, programa),
                 Accion::Escritorio => vec![usar_de_escritorio(programa)?],
                 Accion::Barra => vec![abrir_con_windows(&pieza.id, programa)],
+                Accion::Ejecutable => {
+                    let exe =
+                        pieza.ejecutable.clone().filter(|e| sistema::exe_valido(e)).ok_or_else(
+                            || io::Error::other("This part can't replace that program."),
+                        )?;
+                    if programa
+                        .ruta
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case(&exe))
+                    {
+                        return Err(io::Error::other("That program is the original Windows part."));
+                    }
+                    let trigger = sistema::ruta_trigger()?;
+                    let valor =
+                        format!("\"{}\" \"{}\"", trigger.display(), programa.ruta.display());
+                    destino.ifeo = Some((exe, valor));
+                    Vec::new()
+                }
             });
         }
         if !destino.funciones.is_empty() {
@@ -523,6 +617,84 @@ impl Gestor {
         if ordenes[cuantas..].iter().any(|o| matches!(o, Orden::Ajustar(_))) {
             activo.ajustado = ahora();
         }
+        self.comparar_ifeo(destino, activo, ordenes)
+    }
+
+    /// Cambia o devuelve el `Debugger` de IFEO de la pieza. No pisa el de otro programa.
+    fn comparar_ifeo(
+        &self,
+        destino: &Destino,
+        activo: &mut Activo,
+        ordenes: &mut Vec<Orden>,
+    ) -> io::Result<()> {
+        let anterior = activo.ifeo.clone();
+        let nuevo = destino.ifeo.as_ref();
+        let mismo = match (&anterior, nuevo) {
+            (Some(previo), Some((exe, _))) => previo.exe.eq_ignore_ascii_case(exe),
+            _ => false,
+        };
+        if let Some(previo) = &anterior
+            && !mismo
+        {
+            let actual = self.sistema.consultar_ifeo(&previo.exe)?;
+            if actual.as_deref() == Some(previo.despues.as_str()) {
+                ordenes.push(Orden::DevolverIfeo(previo.clone()));
+            }
+            activo.ifeo = None;
+        }
+        let Some((exe, valor)) = nuevo else {
+            return Ok(());
+        };
+        let actual = self.sistema.consultar_ifeo(exe)?;
+        let previo = activo.ifeo.clone().filter(|p| p.exe.eq_ignore_ascii_case(exe));
+        match previo {
+            Some(previo) if previo.despues == *valor => {
+                if actual.as_deref() != Some(valor.as_str()) {
+                    if actual.is_some() {
+                        return Err(io::Error::other(format!(
+                            "Another program already replaces {exe}."
+                        )));
+                    }
+                    ordenes.push(Orden::Ifeo {
+                        exe: exe.clone(),
+                        antes: None,
+                        despues: valor.clone(),
+                    });
+                    activo.ifeo = Some(IfeoAntes {
+                        exe: exe.clone(),
+                        antes: previo.antes,
+                        despues: valor.clone(),
+                    });
+                }
+            }
+            Some(previo) => {
+                if actual.as_deref() != Some(previo.despues.as_str()) && actual.is_some() {
+                    return Err(io::Error::other(format!(
+                        "Another program changed how {exe} opens."
+                    )));
+                }
+                ordenes.push(Orden::Ifeo {
+                    exe: exe.clone(),
+                    antes: actual,
+                    despues: valor.clone(),
+                });
+                activo.ifeo = Some(IfeoAntes {
+                    exe: exe.clone(),
+                    antes: previo.antes,
+                    despues: valor.clone(),
+                });
+            }
+            None => {
+                if actual.is_some() {
+                    return Err(io::Error::other(format!(
+                        "Another program already replaces {exe}."
+                    )));
+                }
+                ordenes.push(Orden::Ifeo { exe: exe.clone(), antes: None, despues: valor.clone() });
+                activo.ifeo =
+                    Some(IfeoAntes { exe: exe.clone(), antes: None, despues: valor.clone() });
+            }
+        }
         Ok(())
     }
 
@@ -548,6 +720,7 @@ impl Gestor {
             &[VERBO, VERBO_ANTERIOR, EXPLORAR, ICONO, WIN_E],
             activos().flat_map(|a| &a.servicios),
             activos().flat_map(|a| &a.ajustes),
+            activos().filter_map(|a| a.ifeo.as_ref()),
         );
         fs::create_dir_all(&self.carpeta)?;
         escribir_entero(&self.archivo_restaurar(), &reg)?;
@@ -570,6 +743,15 @@ impl Gestor {
         for AjusteAntes { ajuste, .. } in &activo.ajustes {
             if self.sistema.consultar_ajuste(ajuste)? != Some(ajuste.valor) {
                 return Ok(Some(format!("Windows changed the {} setting.", ajuste.nombre)));
+            }
+        }
+        if let Some(ifeo) = &activo.ifeo {
+            match self.sistema.consultar_ifeo(&ifeo.exe) {
+                Ok(actual) if actual.as_deref() == Some(ifeo.despues.as_str()) => {}
+                Ok(_) => {
+                    return Ok(Some(format!("Another program changed how {} opens.", ifeo.exe)));
+                }
+                Err(error) => return Ok(Some(error.to_string())),
             }
         }
         if activo.respaldo.alterados(&self.registro)? > 0 {

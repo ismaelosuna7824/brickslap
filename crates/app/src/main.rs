@@ -8,7 +8,7 @@ mod actualizacion;
 mod elementos;
 mod vista;
 
-use brickslap_core::{Gestor, sistema};
+use brickslap_core::{Gestor, sistema, trigger};
 use gpui_kit::assets::{Assets, icon_assets};
 use gpui_kit::component::{Theme, ThemeConfig, TitleBar};
 use gpui_kit::*;
@@ -20,6 +20,7 @@ use std::sync::Arc;
 icon_assets!(
     Propios,
     [
+        Activity,
         ArrowRight,
         Blocks,
         Download,
@@ -83,6 +84,11 @@ fn poner_acento(cx: &mut App) {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|a| a.to_str() == Some(trigger::ARGUMENTO)) {
+        let argumentos: Vec<String> =
+            std::env::args_os().skip(2).map(|a| a.to_string_lossy().into_owned()).collect();
+        std::process::exit(trigger::cumplir(&argumentos));
+    }
     let mut argumentos = std::env::args().skip(1);
     if argumentos.next().as_deref() == Some(sistema::ARGUMENTO) {
         std::process::exit(sistema::cumplir(argumentos));

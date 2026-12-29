@@ -1,0 +1,8 @@
+id = "argus"
+pieza = "taskmgr"
+nombre = "Argus"
+descripcion = "A fast, modern task manager. Free and open source."
+sitio = "https://github.com/Ray-lea/Argus"
+winget = "Ray-lea.Argus"
+programa = ['%ProgramFiles%\Argus\argus.exe', '%LOCALAPPDATA%\Programs\Argus\argus.exe']
+procesos = ["argus.exe", "argus-taskmgr-ui.exe"]

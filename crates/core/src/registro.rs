@@ -1,14 +1,15 @@
 //! Acceso mínimo al registro del usuario, y cambios que se pueden deshacer.
 
-use crate::sistema::{AjusteAntes, Antes};
+use crate::sistema::{AjusteAntes, Antes, IfeoAntes};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE,
-    REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW,
-    RegDeleteValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE,
+    KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW,
+    RegDeleteValueW, RegEnumKeyExW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
+    RegSetValueExW,
 };
 
 pub(crate) fn ancho(texto: &str) -> Vec<u16> {
@@ -33,6 +34,16 @@ impl Valor {
     pub fn texto(texto: &str) -> Self {
         Self { tipo: REG_SZ, datos: ancho(texto).into_iter().flat_map(u16::to_le_bytes).collect() }
     }
+}
+
+/// El texto de un valor `REG_SZ`, sin el cero del final.
+pub(crate) fn texto_sz(valor: &Valor) -> Option<String> {
+    if valor.tipo != REG_SZ || !valor.datos.len().is_multiple_of(2) {
+        return None;
+    }
+    let letras: Vec<u16> =
+        valor.datos.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+    String::from_utf16(&letras).ok().map(|texto| texto.trim_end_matches('\0').to_owned())
 }
 
 struct Clave(HKEY);
@@ -153,6 +164,53 @@ impl Registro {
             ERROR_FILE_NOT_FOUND => Ok(()),
             codigo => resultado(codigo),
         }
+    }
+
+    /// Los nombres de las subclaves, en el orden en que las da Windows.
+    pub(crate) fn subclaves(&self, clave: &str) -> io::Result<Vec<String>> {
+        let Some(abierta) = self.abrir(clave, KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE)? else {
+            return Ok(Vec::new());
+        };
+        let mut cantidad = 0;
+        resultado(unsafe {
+            RegQueryInfoKeyW(
+                abierta.0,
+                null_mut(),
+                null_mut(),
+                null(),
+                &mut cantidad,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        })?;
+        let mut nombres = Vec::new();
+        for i in 0..cantidad {
+            let mut buf = [0u16; 256];
+            let mut largo = buf.len() as u32;
+            let codigo = unsafe {
+                RegEnumKeyExW(
+                    abierta.0,
+                    i,
+                    buf.as_mut_ptr(),
+                    &mut largo,
+                    null(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                )
+            };
+            if codigo == ERROR_SUCCESS {
+                nombres.push(String::from_utf16_lossy(&buf[..largo as usize]));
+            } else if codigo != ERROR_NO_MORE_ITEMS {
+                resultado(codigo)?;
+            }
+        }
+        Ok(nombres)
     }
 
     /// Borra la clave solo si no le queda ningún valor ni subclave.
@@ -286,6 +344,7 @@ pub fn archivo_reg<'a>(
     propias: &[&str],
     servicios: impl Iterator<Item = &'a Antes>,
     ajustes: impl Iterator<Item = &'a AjusteAntes>,
+    ifeos: impl Iterator<Item = &'a IfeoAntes>,
 ) -> Vec<u8> {
     let mut texto = String::from("Windows Registry Editor Version 5.00\r\n");
     respaldos.for_each(|respaldo| respaldo.lineas_reg(&mut texto, propias));
@@ -301,6 +360,18 @@ pub fn archivo_reg<'a>(
             "\r\n[HKEY_LOCAL_MACHINE\\{}]\r\n\"{}\"={valor}\r\n",
             ajuste.clave, ajuste.nombre
         );
+    }
+    for IfeoAntes { exe, antes, .. } in ifeos {
+        let clave = crate::sistema::clave_ifeo(exe);
+        let valor = match antes {
+            None => "-\r\n".to_owned(),
+            Some(texto) => {
+                let valor = Valor::texto(texto);
+                let bytes: Vec<_> = valor.datos.iter().map(|b| format!("{b:02x}")).collect();
+                format!("hex({:x}):{}\r\n", valor.tipo, bytes.join(","))
+            }
+        };
+        texto += &format!("\r\n[HKEY_LOCAL_MACHINE\\{clave}]\r\n\"Debugger\"={valor}");
     }
     [0xFEFF].into_iter().chain(texto.encode_utf16()).flat_map(u16::to_le_bytes).collect()
 }

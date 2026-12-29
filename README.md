@@ -8,6 +8,7 @@
 ## What it does
 
 - **Replace File Explorer.** Pick the app that opens your folders, answers <kbd>Win</kbd> + <kbd>E</kbd> and sits on the taskbar. [Files](https://files.community) is built in; any other `.exe` works too.
+- **Replace Task Manager** with [Argus](https://github.com/Ray-lea/Argus), or replace any other Windows program with the `.exe` you pick. If the replacement is missing, the original opens.
 - **Replace just the taskbar** and keep the Windows desktop. [Smooth](https://github.com/fursonek/smooth) is built in.
 - **Replace Windows Search** with [Everything](https://www.voidtools.com), and turn off the indexer.
 - **Replace the whole desktop** with an alternative shell. If that app goes missing, Windows falls back to `explorer.exe`.
