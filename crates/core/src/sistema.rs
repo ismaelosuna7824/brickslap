@@ -10,7 +10,7 @@ use crate::{Programa, procesos};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
@@ -91,6 +91,13 @@ pub(crate) fn ruta_trigger() -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("The ProgramFiles variable is missing."))?;
     Ok(base.join("Brickslap").join("trigger.exe"))
+}
+
+/// El valor de `Debugger` que Windows antepone a la línea de comandos original. Windows le
+/// agrega al final la ruta del .exe reemplazado y sus argumentos, por eso el lanzador recibe
+/// primero el reemplazo y después el original.
+pub(crate) fn valor_ifeo(trigger: &Path, programa: &Path) -> String {
+    format!("\"{}\" {} \"{}\"", trigger.display(), crate::trigger::ARGUMENTO, programa.display())
 }
 
 fn copiar_trigger() -> io::Result<()> {
@@ -1053,7 +1060,8 @@ mod pruebas {
         let ifeo = IfeoAntes {
             exe: "taskmgr.exe".into(),
             antes: Some(r#""C:\viejo.exe" --x"#.into()),
-            despues: r#""C:\Program Files\Brickslap\trigger.exe" "C:\Argus\argus.exe""#.into(),
+            despues: r#""C:\Program Files\Brickslap\trigger.exe" --trigger "C:\Argus\argus.exe""#
+                .into(),
         };
         let ordenes = [
             Orden::Apagar("Con espacio".into()),

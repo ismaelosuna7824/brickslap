@@ -747,8 +747,7 @@ impl Gestor {
                         return Err(io::Error::other("That program is the original Windows part."));
                     }
                     let trigger = sistema::ruta_trigger()?;
-                    let valor =
-                        format!("\"{}\" \"{}\"", trigger.display(), programa.ruta.display());
+                    let valor = sistema::valor_ifeo(&trigger, &programa.ruta);
                     destino.ifeo = Some((exe, valor));
                     Vec::new()
                 }
@@ -1139,6 +1138,15 @@ impl Gestor {
                     if !self.sistema.trigger_presente() {
                         return Ok(Some(
                             "Brickslap's trigger file is missing. Press Repair to put it back."
+                                .into(),
+                        ));
+                    }
+                    if let Some(programa) = &activo.programa
+                        && let Ok(trigger) = sistema::ruta_trigger()
+                        && ifeo.despues != sistema::valor_ifeo(&trigger, &programa.ruta)
+                    {
+                        return Ok(Some(
+                            "Brickslap's launcher is out of date. Press Repair to update it."
                                 .into(),
                         ));
                     }

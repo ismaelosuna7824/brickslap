@@ -554,9 +554,27 @@ fn reemplaza_task_manager_por_ifeo_y_vuelve() {
     prueba.poner("taskmgr", Some(&argus), &reemplazar).unwrap();
     assert_eq!(prueba.permisos(), 1);
     let trigger = std::env::var("ProgramFiles").unwrap() + r"\Brickslap\trigger.exe";
-    let esperado = format!("\"{}\" \"{}\"", trigger, prueba.carpeta.join("Argus.exe").display());
+    let esperado = format!(
+        "\"{}\" {} \"{}\"",
+        trigger,
+        brickslap_core::trigger::ARGUMENTO,
+        prueba.carpeta.join("Argus.exe").display()
+    );
     assert_eq!(prueba.servicios.0.ifeo.lock().unwrap().get("taskmgr.exe"), Some(&esperado));
     assert_eq!(prueba.problema("taskmgr"), None);
+    // El comando que Windows ejecuta de verdad: IFEO inserta el Debugger delante de la línea
+    // original, así que el lanzador recibe el reemplazo y la ruta del taskmgr.exe original.
+    let linea = format!("{esperado} \"C:\\Windows\\System32\\taskmgr.exe\"");
+    assert!(linea.contains(" --trigger "));
+    let argumentos: Vec<String> = linea
+        .split('"')
+        .filter(|parte| !parte.trim().is_empty())
+        .map(|parte| parte.trim().to_owned())
+        .collect();
+    assert_eq!(argumentos.len(), 4, "{argumentos:?}");
+    assert_eq!(argumentos[1], brickslap_core::trigger::ARGUMENTO);
+    assert_eq!(argumentos[2], prueba.carpeta.join("Argus.exe").display().to_string());
+    assert_eq!(argumentos[3], r"C:\Windows\System32\taskmgr.exe");
 
     // Cambiar de reemplazo actualiza el Debugger sin perder el original.
     let otro = prueba.programa("taskmgr", "Otro");
@@ -1020,4 +1038,37 @@ fn la_vista_previa_tambien_muestra_ifeo_y_tareas() {
     let previa = gestor.vista_previa(&[pedido]).unwrap();
     assert!(previa.cambios.iter().any(|c| c.contains("Conflict")), "{:?}", previa.cambios);
     assert!(!previa.cambios.iter().any(|c| c.contains("opens with Argus")), "{:?}", previa.cambios);
+}
+
+#[test]
+fn un_ifeo_sin_bandera_se_detecta_y_se_repara() {
+    let prueba = Prueba::nueva("ifeo-viejo");
+    let argus = prueba.programa("taskmgr", "Argus");
+    let reemplazar = opciones(&["reemplazar"], false);
+    prueba.poner("taskmgr", Some(&argus), &reemplazar).unwrap();
+    let nuevo = prueba.servicios.0.ifeo.lock().unwrap()["taskmgr.exe"].clone();
+    let trigger = std::env::var("ProgramFiles").unwrap() + r"\Brickslap\trigger.exe";
+    let viejo = format!("\"{}\" \"{}\"", trigger, prueba.carpeta.join("Argus.exe").display());
+    assert_ne!(nuevo, viejo);
+
+    // Como quedó una instalación anterior: el Debugger guardado y el real son el viejo,
+    // sin `--trigger`, que Windows pasaba a la app y abría la ventana de Brickslap.
+    prueba.servicios.0.ifeo.lock().unwrap().insert("taskmgr.exe".into(), viejo.clone());
+    let archivo = prueba.carpeta.join("state.json");
+    let mut estado: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&archivo).unwrap()).unwrap();
+    estado["activos"]["taskmgr"]["ifeo"]["despues"] = serde_json::Value::String(viejo.clone());
+    fs::write(&archivo, serde_json::to_vec_pretty(&estado).unwrap()).unwrap();
+    assert!(prueba.problema("taskmgr").unwrap().contains("out of date"));
+
+    // Repair vuelve a aplicar: queda el valor nuevo y se puede deshacer sin perder el original.
+    prueba.poner("taskmgr", Some(&argus), &reemplazar).unwrap();
+    assert_eq!(prueba.servicios.0.ifeo.lock().unwrap()["taskmgr.exe"], nuevo);
+    assert!(nuevo.contains(&format!(" {} ", brickslap_core::trigger::ARGUMENTO)));
+    assert_eq!(prueba.problema("taskmgr"), None);
+    assert_eq!(prueba.activo("taskmgr").unwrap().ifeo.unwrap().antes, None);
+
+    prueba.sacar("taskmgr").unwrap();
+    assert!(prueba.servicios.0.ifeo.lock().unwrap().is_empty());
+    assert!(prueba.limpio());
 }

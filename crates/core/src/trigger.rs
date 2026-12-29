@@ -6,6 +6,7 @@
 
 use crate::conector;
 use crate::registro::ancho;
+use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -21,6 +22,16 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CLEANBOOT, SW_SHOWNORMAL};
 
 pub const ARGUMENTO: &str = "--trigger";
+
+/// Si este proceso es el lanzador de IFEO: o trae `--trigger`, o el ejecutable se llama
+/// `trigger.exe` (la copia que Windows arranca según `Debugger`).
+pub fn es_modo(ejecutable: &Path, primer_argumento: Option<&OsStr>) -> bool {
+    primer_argumento == Some(OsStr::new(ARGUMENTO))
+        || ejecutable
+            .file_name()
+            .and_then(|nombre| nombre.to_str())
+            .is_some_and(|nombre| nombre.eq_ignore_ascii_case("trigger.exe"))
+}
 
 /// `[reemplazo, original, …argumentos del original]`.
 pub fn cumplir(argumentos: &[String]) -> i32 {

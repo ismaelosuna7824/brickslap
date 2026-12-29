@@ -13,6 +13,7 @@ use gpui_kit::assets::{Assets, icon_assets};
 use gpui_kit::component::{Theme, ThemeConfig, TitleBar};
 use gpui_kit::*;
 use std::borrow::Cow;
+use std::ffi::OsStr;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -84,9 +85,18 @@ fn poner_acento(cx: &mut App) {
 }
 
 fn main() -> ExitCode {
-    if std::env::args_os().nth(1).is_some_and(|a| a.to_str() == Some(trigger::ARGUMENTO)) {
-        let argumentos: Vec<String> =
-            std::env::args_os().skip(2).map(|a| a.to_string_lossy().into_owned()).collect();
+    let mut entorno = std::env::args_os().skip(1);
+    let primero = entorno.next();
+    let ejecutable = std::env::current_exe().unwrap_or_default();
+    if trigger::es_modo(&ejecutable, primero.as_deref()) {
+        let mut argumentos: Vec<String> =
+            entorno.map(|a| a.to_string_lossy().into_owned()).collect();
+        // Con `--trigger` ya quedó consumido; sin él lo primero es el reemplazo.
+        if primero.as_deref() != Some(OsStr::new(trigger::ARGUMENTO))
+            && let Some(primero) = primero
+        {
+            argumentos.insert(0, primero.to_string_lossy().into_owned());
+        }
         std::process::exit(trigger::cumplir(&argumentos));
     }
     let mut argumentos = std::env::args().skip(1);

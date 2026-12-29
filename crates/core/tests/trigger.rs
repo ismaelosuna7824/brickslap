@@ -1,6 +1,6 @@
 //! El lanzador de IFEO: abre el reemplazo o cae al original.
 
-use brickslap_core::trigger::cumplir;
+use brickslap_core::trigger::{ARGUMENTO, cumplir, es_modo};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -24,6 +24,19 @@ fn esperar(ruta: &PathBuf, esperado: &str) -> String {
 
 fn comando(salida: &Path, texto: &str) -> Vec<String> {
     vec!["/c".into(), format!("echo {texto}>{}", salida.display())]
+}
+
+#[test]
+fn reconoce_el_modo_por_nombre_o_bandera() {
+    let trigger = Path::new(r"C:\Program Files\Brickslap\trigger.exe");
+    let app = Path::new(r"C:\Users\ismae\Downloads\brickslap.exe");
+    let arg = |texto: &str| std::ffi::OsString::from(texto);
+    // IFEO la arranca por su nombre y argumentos; la app normal no debe entrar en ese modo.
+    assert!(es_modo(trigger, Some(arg(r"C:\Program Files\Argus\argus.exe").as_os_str())));
+    assert!(es_modo(trigger, None));
+    assert!(es_modo(app, Some(arg(ARGUMENTO).as_os_str())));
+    assert!(!es_modo(app, Some(arg(r"C:\Program Files\Argus\argus.exe").as_os_str())));
+    assert!(!es_modo(app, None));
 }
 
 #[test]
